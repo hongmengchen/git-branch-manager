@@ -1,0 +1,9 @@
+node_modules/
+dist/
+release/
+*.log
+
+bundled/
+*.zip
+
+shell/

@@ -1,0 +1,31 @@
+*{box-sizing:border-box}
+:root{color-scheme:light;--base:#fff;--panel:#f4f6f8;--line:#dae1e6;--muted:#596778;--ink:#182534;--accent:#087564;--tint:#dff3ed;font:14px/1.55 'Segoe UI','Microsoft YaHei UI',sans-serif;background:var(--base);color:var(--ink)}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--base:#121519;--panel:#191d23;--line:#363e4b;--muted:#a3afbf;--ink:#e9edf3;--accent:#70dbbc;--tint:#183e36}}
+.desk,.solo{height:100vh;display:grid;grid-template-rows:minmax(0,1fr) 26px;grid-template-columns:72px minmax(0,1fr)}
+.solo{grid-template-rows:44px minmax(0,1fr) 26px;grid-template-columns:100%}
+nav,footer,header,.row,section,.tabs,.empty,button,b,label{display:flex;align-items:center;gap:9px}
+nav,header,footer{background:var(--panel)}
+header{padding:0 16px;border-bottom:1px solid var(--line)}
+footer{grid-column:1/-1;border-top:1px solid var(--line);font-size:12px;color:var(--muted);padding:0 15px}
+nav{flex-direction:column;padding:15px 8px;border-right:1px solid var(--line);overflow:auto}
+.space{flex:1}
+button{position:relative;background:var(--base);border:1px solid var(--line);color:inherit;padding:6px 12px;border-radius:6px;font:inherit;font-size:13px;cursor:pointer;justify-content:center;white-space:nowrap}
+nav button{background:none;border-color:transparent;flex-direction:column;width:54px;height:58px;gap:3px;color:var(--muted);font-size:12px}
+nav span{max-width:50px;text-overflow:ellipsis;overflow:hidden}
+i{position:absolute;right:7px;top:5px;width:7px;height:7px;background:var(--accent);border-radius:50%}
+button:hover,button[aria-pressed=true],b{color:var(--accent);background:var(--tint);border-color:transparent}
+button:focus-visible{outline:2px solid var(--accent)}
+button:disabled{cursor:wait}
+.primary{color:white;background:#117761}
+main{overflow:auto;position:relative}
+article,aside{margin:40px auto;width:min(900px,90%)}
+h1{font-size:23px;font-weight:600;margin:0}
+.tabs{margin:24px 0 4px}
+section{min-height:68px;padding:20px 0;border-bottom:1px solid var(--line)}
+strong{font-weight:600}
+b{height:38px;width:38px;justify-content:center;border-radius:9px;margin-right:6px}
+p,small,code{color:var(--muted);font-size:13px;margin:4px 0 0;overflow-wrap:anywhere}
+code,small{font-size:12px;margin:0 6px}
+.empty{height:100%;justify-content:center;color:var(--muted)}
+[role=alert]{color:light-dark(#ac3424,#ffaea1)}
+input{accent-color:var(--accent);width:16px;height:16px}

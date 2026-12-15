@@ -1,0 +1,30 @@
+function createScheduler({ jobs, save, sync, log, notify, setTimer = setInterval, clearTimer = clearInterval }) {
+  const pending = new Set()
+  function jobFor(repo) {
+    if (!jobs.has(repo.path)) jobs.set(repo.path, { running: false, busy: false })
+    return jobs.get(repo.path)
+  }
+  function start(repo, restored = false) {
+    const job = jobFor(repo)
+    if (job.running) return
+    job.running = true
+    job.timer = setTimer(() => sync(repo), repo.minutes * 60000)
+    log(repo, restored ? `已恢复定时同步，每 ${repo.minutes} 分钟检查。` : `定时同步已启动，每 ${repo.minutes} 分钟检查。`)
+    sync(repo)
+  }
+  async function toggle(repo) {
+    const job = jobFor(repo)
+    if (pending.has(repo.path)) throw new Error('正在保存状态，请稍候。')
+    if (!job.running && job.busy) throw new Error('请等待当前检查结束。')
+    pending.add(repo.path)
+    job.pending = true
+    const previous = repo.enabled
+    repo.enabled = !job.running
+    try { await save() } catch (error) { repo.enabled = previous; throw new Error('无法保存定时同步状态：' + error.message) } finally { pending.delete(repo.path); job.pending = false }
+    if (repo.enabled) start(repo)
+    else { clearTimer(job.timer); job.running = false; notify(); log(repo, '定时同步已停止。') }
+  }
+  function restore(repos) { for (const repo of repos) if (repo.enabled === true) start(repo, true) }
+  return { jobFor, toggle, restore }
+}
+module.exports = { createScheduler }

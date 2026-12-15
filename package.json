@@ -1,0 +1,78 @@
+{
+  "name": "git-branch-manager",
+  "productName": "Git Branch Manager",
+  "version": "1.0.0",
+  "description": "Git branches, workspace changes and scheduled synchronization",
+  "author": "hongmengchen",
+  "license": "MIT",
+  "main": "runtime/main.cjs",
+  "scripts": {
+    "dev": "npm run build && electron .",
+    "build": "npm run plugin && npm run shell",
+    "start": "electron .",
+    "dist": "npm run build && electron-builder --win nsis --x64 --publish never",
+    "test": "npm run test:node && powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./test-sync.ps1",
+    "test:node": "node --test electron/*.test.cjs",
+    "plugin": "vite build && node runtime/package-plugin.cjs",
+    "smoke": "electron . --smoke",
+    "shell": "vite build runtime --base ./ --outDir ../shell --emptyOutDir"
+  },
+  "dependencies": {
+    "@monaco-editor/react": "^4.7.0",
+    "electron-updater": "^6.8.3",
+    "lucide-react": "^0.468.0",
+    "monaco-editor": "^0.55.1",
+    "pdfjs-dist": "^6.5.438",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "adm-zip": "0.5.16",
+    "semver": "7.7.3"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.0.12",
+    "vite": "^6.1.0"
+  },
+  "build": {
+    "appId": "com.hongmengchen.gitbranchmanager",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "runtime/*.cjs",
+      "assets/icon.ico",
+      "assets/icon.png",
+      "package.json",
+      "shell/**/*"
+    ],
+    "win": {
+      "target": "nsis",
+      "signExecutable": false,
+      "icon": "assets/icon.ico"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "hongmengchen",
+      "repo": "git-branch-manager"
+    },
+    "artifactName": "Git-Branch-Manager-Setup-${version}.${ext}",
+    "extraResources": [
+      {
+        "to": "bundled",
+        "from": "bundled"
+      },
+      {
+        "from": "runtime/worker.cjs",
+        "to": "worker.cjs"
+      }
+    ]
+  },
+  "overrides": {
+    "dompurify": "^3.5.1"
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "id": "git-branch-manager",
+  "name": "Git Branch Manager",
+  "version": "1.0.0",
+  "description": "分支、同步和工作区变更",
+  "engines": {
+    "harnessDesk": "^1.0.0"
+  },
+  "ui": "dist/index.html",
+  "backend": "electron/backend.cjs",
+  "icon": "assets/icon.png",
+  "permissions": [
+    "git",
+    "filesystem",
+    "dialogs",
+    "external",
+    "trash"
+  ],
+  "methods": [
+    "initial",
+    "choose",
+    "inspect",
+    "branches",
+    "open-branch",
+    "cleanup-toggle",
+    "cleanup-refresh",
+    "cleanup-confirm",
+    "changes",
+    "change-content",
+    "change-action",
+    "trash-batch",
+    "configure",
+    "remove",
+    "toggle",
+    "sync"
+  ]
+}

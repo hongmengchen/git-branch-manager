@@ -1,0 +1,72 @@
+name: Windows
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a new release for the version in source
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run dist
+      - run: npm run smoke
+      - run: Copy-Item *-plugin.zip release
+      - name: Current-user installation smoke test
+        run: |
+          $setup = (Get-Item release/*-Setup-*.exe).FullName
+          $name = 'Git Branch Manager'
+          function Install-And-Check($installer) {
+            $p = Start-Process $installer -ArgumentList '/S' -Wait -PassThru -WindowStyle Hidden
+            if ($p.ExitCode) { throw "Installer failed" }
+            $exe = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Filter "$name.exe" -Recurse | Select-Object -First 1
+            if (!$exe) { throw "Missing executable" }
+            $script:dir = $exe.DirectoryName
+            $app = Start-Process $exe.FullName -PassThru -WindowStyle Hidden
+            Start-Sleep 6
+            if ($app.HasExited) { throw "App quit during startup" }
+            Stop-Process -Id $app.Id -Force
+            Start-Sleep 4
+          }
+          Install-And-Check $setup
+          $uninstaller = Get-ChildItem $dir -Filter 'Uninstall*.exe' | Select-Object -First 1
+          Start-Process $uninstaller.FullName -ArgumentList '/S' -WindowStyle Hidden -Wait
+          Start-Sleep 5
+          if (Test-Path $uninstaller.FullName) { throw "Uninstall failed" }
+      - name: Checksums
+        run: |
+          Get-ChildItem release -File | ForEach-Object { "$((Get-FileHash $_).Hash.ToLower())  $($_.Name)" } | Set-Content SHA256SUMS.txt
+          Move-Item SHA256SUMS.txt release/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: release/*.*
+      - name: Publish
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $version = 'v' + (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $version -ne $env:GITHUB_REF_NAME) { throw "Version mismatch" }
+          $files = (Get-ChildItem release -File).FullName
+          gh release create $version @files --target $env:GITHUB_SHA --title $version --generate-notes

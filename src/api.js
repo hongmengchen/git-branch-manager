@@ -1,0 +1,11 @@
+export const api = {
+  initial: () => window.desk.invoke('initial'), choose: () => window.desk.invoke('choose'), inspect: path => window.desk.invoke('inspect', path),
+  branches: (path, base, force) => window.desk.invoke('branches', path, base, force), openBranch: (path, remote, name) => window.desk.invoke('open-branch', path, remote, name),
+  onBranchIndex: callback => window.desk.on('branch-index', callback),
+  cleanupToggle: (path, enabled) => window.desk.invoke('cleanup-toggle', path, enabled), cleanupRefresh: path => window.desk.invoke('cleanup-refresh', path), cleanupConfirm: (path, ids) => window.desk.invoke('cleanup-confirm', path, ids),
+  configure: config => window.desk.invoke('configure', config), remove: path => window.desk.invoke('remove', path), toggle: path => window.desk.invoke('toggle', path), sync: path => window.desk.invoke('sync', path),
+  changes: path => window.desk.invoke('changes', path), changeContent: (path, file, side) => window.desk.invoke('change-content', path, file, side),
+  changeAction: (path, file, action) => window.desk.invoke('change-action', path, file, action),
+  trashBatch: (path, files) => window.desk.invoke('trash-batch', path, files),
+  onState: callback => window.desk.on('state', callback)
+}
