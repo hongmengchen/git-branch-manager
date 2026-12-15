@@ -55,6 +55,7 @@ jobs:
           if (Test-Path $uninstaller.FullName) { throw "Uninstall failed" }
       - name: Checksums
         run: |
+          Get-ChildItem release -Filter builder-debug.yml | Move-Item -Destination $env:RUNNER_TEMP
           Get-ChildItem release -File | ForEach-Object { "$((Get-FileHash $_).Hash.ToLower())  $($_.Name)" } | Set-Content SHA256SUMS.txt
           Move-Item SHA256SUMS.txt release/
       - uses: actions/upload-artifact@v4

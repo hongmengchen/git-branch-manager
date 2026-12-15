@@ -19,13 +19,13 @@
   },
   "dependencies": {
     "@monaco-editor/react": "^4.7.0",
+    "adm-zip": "0.6.1",
     "electron-updater": "^6.8.3",
     "lucide-react": "^0.468.0",
     "monaco-editor": "^0.55.1",
     "pdfjs-dist": "^6.5.438",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "adm-zip": "0.5.16",
     "semver": "7.7.3"
   },
   "devDependencies": {
