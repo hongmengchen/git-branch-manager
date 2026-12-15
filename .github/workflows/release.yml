@@ -1,0 +1,57 @@
+name: Release channels
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version in source, without v
+        required: true
+        type: string
+      channel:
+        type: choice
+        options: [stable, beta]
+        default: stable
+      mode:
+        description: Build only, GitHub, GitHub plus npm, or retry npm from an existing release
+        type: choice
+        options: [dry-run, github, all, retry]
+        default: dry-run
+permissions: {}
+concurrency:
+  group: release-${{ inputs.version }}
+  cancel-in-progress: false
+jobs:
+  preflight:
+    if: github.ref == 'refs/heads/main' && github.repository_owner == 'hongmengchen'
+    runs-on: ubuntu-latest
+    permissions: {contents: read}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {persist-credentials: false}
+      - env:
+          VERSION: ${{ inputs.version }}
+          CHANNEL: ${{ inputs.channel }}
+        run: |
+          node <<'NODE'
+          const fs=require('node:fs')
+          const {VERSION,CHANNEL}=process.env
+          const valid=CHANNEL==='stable'?/^\d+\.\d+\.\d+$/:/^\d+\.\d+\.\d+-beta\.\d+$/
+          if(!valid.test(VERSION))throw Error('Version / channel mismatch')
+          for(const file of ['package.json','plugin.json']){
+            if(fs.existsSync(file)&&require('./'+file).version!==VERSION)throw Error('Version differs from '+file)
+          }
+          NODE
+  build:
+    needs: preflight
+    if: inputs.mode != 'retry'
+    uses: ./.github/workflows/ci.yml
+    permissions: {contents: read}
+    with: {publish: true}
+  distribute:
+    needs: [preflight,build]
+    if: always() && needs.preflight.result == 'success' && (needs.build.result == 'success' || inputs.mode == 'retry')
+    permissions: {contents: write, id-token: write}
+    uses: hongmengchen/harness-desk/.github/workflows/channels.yml@main
+    with:
+      version: ${{ inputs.version }}
+      channel: ${{ inputs.channel }}
+      mode: ${{ inputs.mode }}

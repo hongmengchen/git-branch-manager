@@ -23,7 +23,7 @@
 
 ## 终端和脚本
 
-下载 [Windows x64 通用包](https://github.com/hongmengchen/git-branch-manager/releases/latest/download/git-branch-manager-plugin.zip)，对照 SHA256SUMS.txt 校验后解压。独立终端需要 Node.js 24，可直接运行同名 .cmd。Desk 内置终端复用宿主运行时。安装桌面应用仍可使用原安装器。
+下载 [Windows x64 通用包](https://github.com/hongmengchen/git-branch-manager/releases/latest/download/git-branch-manager-plugin.zip)，对照 SHA256SUMS.txt 校验后解压。独立终端需要 Node.js 24，可直接运行同名 .cmd。Desk 内的 TUI 也需要 PATH 中的 Node.js 24。安装桌面应用仍可使用原安装器。
 
 ```powershell
 node cli.cjs --help
@@ -62,3 +62,5 @@ Windows x64，Node.js 24。依次执行 `npm ci`、`npm test`、`npm run build`�
 ## 开源许可
 
 本项目采用 [MIT License](LICENSE)。第三方依赖遵循各自的许可证。
+
+发布统一使用 [Release channels](.github/workflows/release.yml)。参见 [渠道和版本规则](https://github.com/hongmengchen/harness-desk/blob/main/distribution/README.md)。
