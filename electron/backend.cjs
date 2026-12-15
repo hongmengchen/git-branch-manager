@@ -6,6 +6,7 @@ const { createSettingsStore } = require('./settings.cjs')
 const { listChanges, readPreview, prepareChange, applyChange, prepareTrashBatch, applyTrashBatch } = require('./changes.cjs')
 const { createScheduler } = require('./scheduler.cjs')
 const { syncBranch } = require('./sync.cjs')
+const { assertNoLegacySync } = require('./legacy-sync.cjs')
 const { listBranches } = require('./branches.cjs')
 const { createBranchIndex } = require('./branch-index.cjs')
 const { branchUrl } = require('./branch-url.cjs')
@@ -49,10 +50,7 @@ exports.start = async ({ handle, emit, dir, cache, legacy }) => {
     try {
       let message
       if (process.platform === 'win32') {
-        const { stdout: legacyRunning } = await exec('powershell.exe', ['-NoProfile','-NonInteractive','-Command',
-          "Get-Process -Name 'Harness Desk','Branch Sync' -ErrorAction SilentlyContinue | Where-Object { $_.Path -and [int]$_.FileVersionInfo.FileMajorPart -lt 1 } | Select-Object -ExpandProperty Id; exit 0"
-        ], { windowsHide: true, timeout: 10000 })
-        if (legacyRunning.trim()) throw new Error('请先退出旧版 Harness Desk，再执行同步。')
+        await assertNoLegacySync()
         const base = path.dirname(__dirname)
         const { stdout } = await exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(base, 'electron', 'run-sync.ps1'), path.join(base, 'sync.ps1'), repo.path, repo.branch], { timeout: 120000, windowsHide: true, maxBuffer: 1024 * 1024 })
         message = stdout.trim() || '检查完成。'

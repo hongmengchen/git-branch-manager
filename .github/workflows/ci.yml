@@ -20,15 +20,36 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
       - run: npm ci
       - run: npm test
+      - name: Test real Desk images and local-only sync
+        if: github.event_name == 'workflow_dispatch' && inputs.publish
+        run: |
+          $versions = @{
+            '0.3.0' = 'd899224c263bc44cb3dee90ba2453dc476d9ade9079d9cd8a1786a0ce0dce635'
+            '1.1.0' = '34e2fd8242b04b5e49fe998a4a970ad1cb228a2b8e6801b2a8dfea80cc9e5565'
+          }
+          foreach ($version in $versions.Keys) {
+            $stage = Join-Path $env:RUNNER_TEMP "$version\git-branch-sync"
+            New-Item -ItemType Directory -Force $stage | Out-Null
+            $setup = Join-Path $stage 'setup.exe'
+            curl.exe -fsSL --retry 3 "https://github.com/hongmengchen/harness-desk/releases/download/v$version/Harness-Desk-Setup-$version.exe" -o $setup
+            if ($LASTEXITCODE -or (Get-FileHash $setup).Hash -ne $versions[$version]) { throw 'Desk checksum mismatch' }
+            7z e $setup '-ir!app-64.7z' "-o$stage" | Out-Null
+            7z x "$stage\app-64.7z" "-o$stage" | Out-Null
+            if ($LASTEXITCODE) { throw 'Extraction failed' }
+            $env:DESK_IMAGE = (Get-Item "$stage\Harness Desk.exe").FullName
+            $env:DESK_GENERATION = if ($version -eq '0.3.0') { 'legacy' } else { 'current' }
+            node scripts/desk-image-ci.cjs
+            if ($LASTEXITCODE) { throw "Regression with Desk $version" }
+          }
       - run: npm run dist
       - run: node scripts/verify-update.cjs
       - run: npm run smoke
@@ -76,7 +97,7 @@ jobs:
           Get-ChildItem release -Filter builder-debug.yml | Move-Item -Destination $env:RUNNER_TEMP
           Get-ChildItem release -File | ForEach-Object { "$((Get-FileHash $_).Hash.ToLower())  $($_.Name)" } | Set-Content SHA256SUMS.txt
           Move-Item SHA256SUMS.txt release/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-x64
           path: release/*.*
