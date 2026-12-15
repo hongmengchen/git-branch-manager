@@ -11,6 +11,7 @@ const exe = process.argv[2]
 const resources = path.join(path.dirname(exe),'resources')
 const feed = require('node:http').createServer((req, res) => {
   const name=path.basename(decodeURIComponent(new URL(req.url,'http://localhost').pathname))
+  console.log("Serving",name)
   const file=path.resolve('release',name)
   if(!/^[\w.-]+$/.test(name)||!fs.existsSync(file)||!fs.statSync(file).isFile()){
     res.writeHead(404);res.end();return
@@ -27,18 +28,36 @@ async function run(){
   const window=await app.firstWindow()
   const version=await app.evaluate(({app})=>app.getVersion())
   assert.equal(version,'1.0.0')
-  await window.waitForFunction(async()=>{
-    if(!window.host)return false
-    const state=await window.host.invoke('state')
-    return state.active && !state.working && state.update!=='idle'
-  },null,{timeout:60000})
-  await window.getByRole('button',{name:'设置',exact:true}).click()
+  app.process().stderr.on('data',data=>console.log(data.toString().slice(0,400)))
+  console.log('Packaged',await app.evaluate(({app})=>app.isPackaged))
+  let previous,checked=false,downloaded=false
+  for(let i=0;i<120;i++){
+    await delay(700)
+    const state=await window.evaluate(async()=>window.host?.invoke('state'))
+    if(!state)continue
+    const stamp=JSON.stringify([state.active,state.working,state.update,state.updateText])
+    if(stamp!==previous)console.log('Status',stamp)
+    previous=stamp
+    if(state.working||!state.active)continue
+    if(state.active!=='settings'){
+      await window.getByRole('button',{name:'设置',exact:true}).click()
+      continue
+    }
+    if(state.update==='ready')break
+    if(['idle','error','latest'].includes(state.update)&&!checked){
+      checked=true
+      await window.getByRole('button',{name:'检查更新'}).click()
+    }else if(state.update==='available'&&!downloaded){
+      downloaded=true
+      await window.getByRole('button',{name:'下载更新'}).click()
+    }else if(state.update==='error'&&checked){
+      console.log(await window.locator('body').innerText())
+      throw Error('Baseline failed to download from test feed')
+    }
+    if(i===30)console.log(await window.locator('body').innerText())
+  }
   const install=window.getByRole('button',{name:'重启并安装'})
-  await window.waitForFunction(async()=>['ready','available','downloading','error'].includes((await window.host.invoke('state')).update),null,{timeout:60000})
-  const state = await window.evaluate(()=>window.host.invoke('state'))
-  console.log('Baseline status',state.update)
-  if(state.update==='available')await window.getByRole('button',{name:'下载更新'}).click()
-  await install.waitFor({timeout:90000})
+  await install.waitFor({timeout:8000})
   console.log('Downloaded installer via installed app',version)
   const closed=app.waitForEvent('close',{timeout:60000})
   await install.click().catch(error=>{if(!window.isClosed())throw error})

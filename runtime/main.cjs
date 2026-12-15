@@ -250,6 +250,7 @@ async function installUpdate(restart=true){
     if(busy()||working)throw Error('任务完成后再重试')
     quitting=true
     await Promise.all([...live.keys()].map(stop))
+    await delay(800)
     autoUpdater.quitAndInstall(true,restart)
   }catch(error){
     quitting=false

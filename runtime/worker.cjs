@@ -63,7 +63,9 @@ const server = net.createServer(socket => {
   socket.on('error', () => socket.destroy())
   socket.on('close', () => {
     clients.delete(socket)
-    if (!clients.size && !active && !busy?.()) process.exit()
+    if (!clients.size) setTimeout(() => {
+      if (!clients.size && !active && !busy?.()) process.exit()
+    }, 350).unref()
     for (const [id,item] of dialogs) {
       if (item.socket !== socket) continue
       dialogs.delete(id)
@@ -80,6 +82,8 @@ server.listen(pipe, () => {
   ready = backend.start({dir, cache, legacy, emit, handle:(key, fn) => methods.set(key,fn)})
   ready.then(isBusy => { busy = isBusy }, () => {})
   setInterval(() => {
-    if (!clients.size && !active && !busy?.()) process.exit()
+    if (!clients.size) setTimeout(() => {
+      if (!clients.size && !active && !busy?.()) process.exit()
+    }, 350).unref()
   }, 2500)
 })
