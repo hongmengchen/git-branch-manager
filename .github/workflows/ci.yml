@@ -30,6 +30,7 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run dist
+      - run: node scripts/verify-update.cjs
       - run: npm run smoke
       - run: Copy-Item *-plugin.zip release
       - name: Current-user installation smoke test

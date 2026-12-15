@@ -73,6 +73,9 @@
     ]
   },
   "overrides": {
-    "dompurify": "^3.5.1"
+    "dompurify": "^3.5.1",
+    "@electron/asar": "4.3.4",
+    "minimatch@>=7 <11.0.8": "11.0.13",
+    "tar": "8.1.8"
   }
 }
