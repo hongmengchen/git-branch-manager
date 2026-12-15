@@ -54,6 +54,23 @@ jobs:
           Start-Process $uninstaller.FullName -ArgumentList '/S' -WindowStyle Hidden -Wait
           Start-Sleep 5
           if (Test-Path $uninstaller.FullName) { throw "Uninstall failed" }
+      - name: Upgrade from 1.0.0 through the installed app
+        if: github.event_name == 'workflow_dispatch' && inputs.publish
+        timeout-minutes: 7
+        run: |
+          $pkg = Get-Content package.json -Raw | ConvertFrom-Json
+          $name = $pkg.productName
+          $asset = $name.Replace(' ', '-') + '-Setup-1.0.0.exe'
+          $url = "https://github.com/hongmengchen/$($pkg.name)/releases/download/v1.0.0/$asset"
+          curl.exe -fsSL --retry 3 $url -o baseline.exe
+          if ($LASTEXITCODE) { throw 'Missing baseline' }
+          Start-Process "$pwd\baseline.exe" -ArgumentList '/S' -Wait -WindowStyle Hidden
+          $exe = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Filter "$name.exe" -Recurse | Select-Object -First 1
+          if (!$exe) { throw '1.0.0 did not install' }
+          $env:NODE_PATH = "$env:RUNNER_TEMP\probe\node_modules"
+          npm install --prefix "$env:RUNNER_TEMP\probe" --no-audit --no-fund --ignore-scripts playwright-core@1.58.2
+          node scripts/upgrade-ci.cjs $exe.FullName
+          if ($LASTEXITCODE) { throw 'Update failed' }
       - name: Checksums
         run: |
           Get-ChildItem release -Filter builder-debug.yml | Move-Item -Destination $env:RUNNER_TEMP

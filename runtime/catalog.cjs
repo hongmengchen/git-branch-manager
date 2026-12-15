@@ -36,7 +36,7 @@ function safe(name) {
 }
 function readManifest(root,id,version){
   const m=JSON.parse(fs.readFileSync(path.join(root,'plugin.json'),'utf8'))
-  if(m.id!==id || m.version!==version || !semver.satisfies('1.0.0',m.engines?.harnessDesk) ||
+  if(m.id!==id || m.version!==version || !semver.satisfies(require('../package.json').version,m.engines?.harnessDesk) ||
     ![m.ui,m.backend,m.icon].every(s=>safe(s)&&fs.statSync(path.join(root,s)).isFile()) ||
     !Array.isArray(m.methods) || !Array.isArray(m.permissions)) throw Error('插件清单无效或版本不兼容')
   return m

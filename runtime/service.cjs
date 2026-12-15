@@ -67,7 +67,7 @@ async function connect({root, manifest, dir, cache, legacy, worker, native, even
     return new Promise((resolve,reject) => {
       const id=randomUUID()
       pending.set(id,{resolve,reject})
-      send({id,method,args})
+      send({id,method,args,protocol:1})
     })
   }
   function close() { closed=true; client.destroy() }

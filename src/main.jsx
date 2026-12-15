@@ -168,23 +168,31 @@ function App() {
   async function choose() { await action(async () => { const result = await api.choose(); if (result) { selection.current++; setPage('sync'); setRepos(result.config.repos); setConfig(result.repo); setBranches(result.branches) } }) }
   async function remove() { await action(async () => { const result = await api.remove(config.path); setRepos(result.repos); if (result.repos.length) await selectRepo(result.repos[0]); else { selection.current++; setConfig({ path: '', branch: '', minutes: 15 }); setBranches([]) } }) }
   async function save(next) { const current = selection.current; await action(async () => { const saved = await api.configure(next); if (selection.current === current) setConfig(saved); setRepos(items => items.map(item => item.path === saved.path ? saved : item)) }) }
+  const matchingRepos = repos.filter(repo => repo.path.toLowerCase().includes(query.trim().toLowerCase()))
   const selectableFiles = files.filter(canSelectFile)
   const visibleBranches = (branchData?.branches || []).filter(b => (branchFilter === 'all' || (branchFilter === 'local' ? b.local : b.remotes.length)) && (b.name.toLocaleLowerCase().includes(branchSearch.trim().toLocaleLowerCase()) || b.remotes.some(r => `${r.remote}/${b.name}`.toLocaleLowerCase().includes(branchSearch.trim().toLocaleLowerCase()))))
   const name = config.path ? config.path.split(/[\\/]/).filter(Boolean).pop() : ''
   return <div className="shell">
     <aside className="sidebar">
-      <div className="brand"><img className="brand-logo" src={brandIcon} alt=""/><span>Git 仓库</span></div>
-      <input type="search" className="repo-search" aria-label="搜索仓库" placeholder="搜索仓库" value={query} onChange={e=>setQuery(e.target.value)}/>
-      <div className="nav-title"><span>仓库</span><span>{repos.length}</span></div>
+      <div className="brand"><img className="brand-logo" src={brandIcon} alt=""/><span>Git 仓库</span><button className="add-repo" aria-label="添加仓库" title="添加仓库" onClick={choose}><Plus size={18}/></button></div>
+      <div className="repo-filter"><Search size={15}/><input type="search" className="repo-search" aria-label="搜索仓库" placeholder="搜索仓库" value={query} onChange={e=>setQuery(e.target.value)}/></div>
+      <div className="nav-title"><span>本地仓库</span><span>{matchingRepos.length}</span></div>
       <nav className="repo-nav" aria-label="仓库列表">
-        {repos.filter(repo => repo.path.toLowerCase().includes(query.trim().toLowerCase())).map(repo => <button key={repo.path} className={'repo-tab' + (repo.path === config.path ? ' selected' : '')} aria-current={repo.path === config.path ? 'page' : undefined} title={repo.path} onClick={() => selectRepo(repo)}><FolderGit2 size={16}/><span>{repo.path.split(/[\\/]/).filter(Boolean).pop()}</span><i className={state.jobs?.[repo.path]?.running ? 'dot active' : 'dot'} aria-label={state.jobs?.[repo.path]?.running ? '运行中' : '未启动'}/></button>)}
-        {!repos.length && <div className="nav-empty">还没有添加仓库</div>}
+        {matchingRepos.map(repo => <button key={repo.path} className={'repo-tab' + (repo.path === config.path ? ' selected' : '')} aria-current={repo.path === config.path ? 'page' : undefined} title={repo.path} onClick={() => selectRepo(repo)}><FolderGit2 size={16}/><span>{repo.path.split(/[\\/]/).filter(Boolean).pop()}</span><i className={state.jobs?.[repo.path]?.running ? 'dot active' : 'dot'} aria-label={state.jobs?.[repo.path]?.running ? '运行中' : '未启动'}/></button>)}
+        {!matchingRepos.length && <div className="nav-empty">{query ? "没有匹配的仓库" : "尚未添加仓库"}</div>}
       </nav>
-      <button className="add-repo" onClick={choose}><Plus size={16}/>添加仓库</button>
+
       <div className="sidebar-bottom"><div className="side-status"><span className={runningCount ? 'dot active' : 'dot'}/>{runningCount ? `${runningCount} 个仓库同步中` : '定时同步已停止'}</div><div className="side-caption">关闭窗口后继续在托盘运行</div></div>
     </aside>
     <main>
-      <header><div className="breadcrumb">Git {name && <><span>/</span><strong title={config.path}>{name}</strong></>}</div></header>
+      {!config.path ? <div className="welcome">
+        <img src={brandIcon} width="48" height="48" alt=""/>
+        <h1>{repos.length ? '选择一个仓库' : '添加第一个 Git 仓库'}</h1>
+        <p>{repos.length ? '从左侧选择仓库，查看分支与工作区变更。' : '选择本地项目，查看分支、检查变更或设置定时同步。'}</p>
+        <button className="primary" onClick={choose}><Plus size={16}/>添加本地仓库</button>
+        {error && <div role="alert" className="error">{error}</div>}
+      </div> : <>
+      <header><div className="breadcrumb"><FolderGit2 size={17}/><strong title={config.path}>{name}</strong></div></header>
       <nav className="page-nav" aria-label="仓库页面"><button aria-current={page === 'sync' ? 'page' : undefined} onClick={() => setPage('sync')}>同步概览</button><button aria-current={page === 'branches' ? 'page' : undefined} disabled={!config.path} onClick={() => setPage('branches')}>分支</button><button aria-current={page === 'changes' ? 'page' : undefined} disabled={!config.path} onClick={() => setPage('changes')}>工作区变更</button></nav>
       <div className={'content-scroll' + (page === 'branches' && config.path ? ' branch-content-scroll' : '')}><div className={'content' + (page === 'branches' && config.path ? ' branch-content' : '')}>
         {page !== 'branches' || !config.path ? <>
@@ -208,6 +216,7 @@ function App() {
           {!branchData && branchLoading ? <div className="branch-message">正在建立分支索引…</div> : branchData && <>{!branchData.baseExists && <div className="branch-warning"><AlertCircle size={16}/>基准分支不存在，请重新选择对比基准。</div>}<div className="branch-list"><div className="branch-list-head"><span>分支 / 位置</span><span>领先</span><span>落后</span></div>{visibleBranches.map(b => <div className="branch-group" key={b.name}><div className="branch-group-title"><GitBranch size={16}/>{b.remotes.length ? <button className="branch-link" title="在浏览器打开远程分支" onClick={() => openBranch((b.remotes.find(r => r.remote === 'origin') || b.remotes[0]).remote, b.name)}>{b.name}<ExternalLink size={13}/></button> : <strong title={b.name}>{b.name}</strong>}{b.local?.current && <span className="branch-tag">当前</span>}{b.local && b.name === branchData.base && <span className="branch-tag base">基准</span>}<span className="branch-created" title="来自本地 Git reflog 的创建记录；记录可能过期，且不代表远程分支的创建时间。">{b.local?.createdAt ? `本地创建 ${new Date(b.local.createdAt).toLocaleString()}` : '创建时间未知'}</span></div>{[...(b.local ? [b.local] : []), ...b.remotes].map(ref => <div key={ref.ref} className="branch-ref"><div className="branch-ref-info"><span className="branch-ref-label">{ref.type === 'local' ? <HardDrive size={14}/> : <Cloud size={14}/>}<span title={ref.type === 'local' ? '本地' : ref.remote}>{ref.type === 'local' ? '本地' : `远程 · ${ref.remote}`}</span></span>{ref.type === 'remote' && <button className="branch-open" aria-label={`在浏览器打开 ${ref.remote}/${b.name}`} title={`在浏览器打开 ${ref.remote}/${b.name}`} onClick={() => openBranch(ref.remote, b.name)}><ExternalLink size={13}/></button>}{ref.localComparison && <small>{ref.localComparison.error || `本地相对 ${ref.remote}：领先 ${ref.localComparison.ahead} · 落后 ${ref.localComparison.behind}`}</small>}</div>{ref.comparison.error ? <span className="branch-unavailable">{ref.comparison.error}</span> : <><span className="branch-count" aria-label={`相对基准领先 ${ref.comparison.ahead} 个提交`}><ArrowUp size={13}/>{ref.comparison.ahead}</span><span className="branch-count" aria-label={`相对基准落后 ${ref.comparison.behind} 个提交`}><ArrowDown size={13}/>{ref.comparison.behind}</span></>}</div>)}</div>)}</div>{!visibleBranches.length && <div className="branch-message">{branchData.branches.length ? '没有找到匹配的分支' : '暂无分支'}</div>}</>}
         </div><Cleanup key={config.path} repo={config} job={job} visible={cleanupVisible} onChange={saved => { setConfig(saved); setRepos(items => items.map(item => item.path === saved.path ? saved : item)) }}/></section>}
       </div></div>
+      </>}
     </main>
     {viewer && <div className="viewer-backdrop" onClick={() => { fileRequest.current++; setViewer(null) }}><section className="viewer" role="dialog" aria-modal="true" aria-label="文件查看" onClick={e => e.stopPropagation()}><div className="viewer-header"><div><strong title={viewer.file.path}>{viewer.file.path}</strong><p>{viewer.side === 'staged' ? '已暂存版本' : '工作区版本'} · 只读</p></div>{viewer.kind === 'html' && !viewer.missing && <div className="preview-tabs"><button className={viewerMode === 'preview' ? 'selected' : ''} onClick={() => setViewerMode('preview')}>效果预览</button><button className={viewerMode === 'diff' ? 'selected' : ''} onClick={() => setViewerMode('diff')}>代码差异</button></div>}<button className="secondary" onClick={() => { fileRequest.current++; setViewer(null) }}>关闭</button></div>{viewer.loading ? <div className="viewer-message">正在读取文件…</div> : viewer.error ? <div className="viewer-message">{viewer.error}</div> : <FilePreview viewer={viewer} mode={viewerMode}/>}</section></div>}
   </div>

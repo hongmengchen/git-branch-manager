@@ -26,6 +26,7 @@ function native(socket, action, value) {
 }
 async function receive(socket, message) {
   const {id, method, args} = message
+  if (message.protocol !== undefined && message.protocol !== 1) return socket.destroy()
   if (!method) {
     const item = dialogs.get(id)
     if (item?.socket !== socket) return
@@ -41,10 +42,15 @@ async function receive(socket, message) {
       send(socket, {id, value:manifest.version})
       return
     }
+    if (method === '$status') {
+      send(socket, {id,value:{clients:clients.size, busy:active>1||!!busy?.(), protocol:1}})
+      return
+    }
     if (!methods.has(method) || !manifest.methods.includes(method)) throw new Error('未授权的方法')
     const run = () => methods.get(method)(native.bind(null, socket), ...args)
     let result
-    if (manifest.id === 'git-branch-manager' || method === 'mode') {
+    const serialMethods = manifest.contributes?.serial ?? (manifest.methods.includes('sync') || ['mode'])
+    if (serialMethods===true || serialMethods.includes(method)) {
       result = serial.then(run)
       serial = result.catch(() => {})
     } else result = run()
@@ -57,6 +63,7 @@ const server = net.createServer(socket => {
   socket.on('error', () => socket.destroy())
   socket.on('close', () => {
     clients.delete(socket)
+    if (!clients.size && !active && !busy?.()) process.exit()
     for (const [id,item] of dialogs) {
       if (item.socket !== socket) continue
       dialogs.delete(id)
