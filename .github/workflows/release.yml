@@ -11,9 +11,9 @@ on:
         options: [stable, beta]
         default: stable
       mode:
-        description: Build only, GitHub, GitHub plus npm, or retry npm from an existing release
+        description: Build, publish, retry npm, or only check npm authentication
         type: choice
-        options: [dry-run, github, all, retry]
+        options: [dry-run, github, all, retry, check-oidc]
         default: dry-run
 permissions: {}
 concurrency:
@@ -42,16 +42,60 @@ jobs:
           NODE
   build:
     needs: preflight
-    if: inputs.mode != 'retry'
+    if: inputs.mode != 'retry' && inputs.mode != 'check-oidc'
     uses: ./.github/workflows/ci.yml
     permissions: {contents: read}
     with: {publish: true}
   distribute:
     needs: [preflight,build]
-    if: always() && needs.preflight.result == 'success' && (needs.build.result == 'success' || inputs.mode == 'retry')
-    permissions: {contents: write, id-token: write}
+    if: always() && !cancelled() && needs.preflight.result == 'success' && (needs.build.result == 'success' || inputs.mode == 'retry')
+    permissions: {contents: write}
     uses: hongmengchen/harness-desk/.github/workflows/channels.yml@main
     with:
       version: ${{ inputs.version }}
       channel: ${{ inputs.channel }}
       mode: ${{ inputs.mode }}
+  # Keep the OIDC identity in this repository's release.yml.
+  npm:
+    needs: [preflight,distribute]
+    if: >-
+      always() && !cancelled() && needs.preflight.result == 'success' &&
+      (inputs.mode == 'check-oidc' ||
+      (needs.distribute.result == 'success' && (inputs.mode == 'all' || inputs.mode == 'retry')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: {contents: read, id-token: write}
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: {node-version: 24}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: hongmengchen/harness-desk
+          ref: main
+          path: host
+          persist-credentials: false
+          sparse-checkout: distribution
+      - name: Verify npm Trusted Publisher without writing to the registry
+        run: |
+          npm install -g npm@11.21.3 --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/
+          node host/distribution/check-oidc.cjs
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: inputs.mode != 'check-oidc'
+        with: {name: channels, path: stage}
+      - if: inputs.mode != 'check-oidc'
+        env:
+          VERSION: ${{ inputs.version }}
+          CHANNEL: ${{ inputs.channel }}
+        run: node stage/.host/distribution/npm.cjs "${GITHUB_REPOSITORY#*/}" "$VERSION" "$CHANNEL" stage/npm-out
+  registry-readback:
+    needs: npm
+    if: always() && needs.npm.result == 'success' && inputs.mode != 'check-oidc'
+    runs-on: windows-latest
+    permissions: {}
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: {node-version: 24}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with: {name: channels, path: stage}
+      - name: Verify public bytes, dist-tag, Windows global commands and npx
+        run: ./stage/.host/distribution/readback.ps1 -Folder stage/npm-out -Published
