@@ -1,7 +1,7 @@
 {
   "id": "git-branch-manager",
   "name": "Git Branch Manager",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "分支、同步和工作区变更",
   "engines": {
     "harnessDesk": "^1.0.0"
@@ -32,12 +32,44 @@
     "configure",
     "remove",
     "toggle",
-    "sync"
+    "sync",
+    "terminal-query",
+    "terminal-sync",
+    "terminal-add"
   ],
   "contributes": {
     "label": "分支",
     "split": 248,
     "schedule": true,
-    "serial": true
-  }
+    "serial": true,
+    "events": [
+      "project"
+    ],
+    "commands": [
+      "tui",
+      "help"
+    ],
+    "provides": "git",
+    "links": []
+  },
+  "entries": {
+    "gui": "dist/index.html",
+    "service": "electron/backend.cjs",
+    "cli": {
+      "runtime": "node",
+      "file": "cli.cjs"
+    },
+    "tui": {
+      "runtime": "node",
+      "file": "cli.cjs",
+      "args": [
+        "tui"
+      ]
+    }
+  },
+  "protocol": 1,
+  "platforms": [
+    "win32-x64"
+  ],
+  "projectScope": "directory"
 }

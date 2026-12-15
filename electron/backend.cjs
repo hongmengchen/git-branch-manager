@@ -60,8 +60,12 @@ exports.start = async ({ handle, emit, dir, cache, legacy }) => {
     finally { job.busy = false; job.syncing = false; notify(); branchIndex?.refreshKnown(repo) }
   }
   const scheduler = createScheduler({ jobs, save, sync, log, notify })
-  handle('initial', async () => ({ config, state, platform: process.platform }))
-  handle('choose', async native => {
+  let scheduled=false
+  handle('initial', async (_,source) => {
+    if(source!=='terminal'&&!scheduled){scheduled=true;startScheduler()}
+    return {config,state,platform:process.platform}
+  })
+  async function choose(native){
     const result = await native("directory", { properties: ['openDirectory'], title: '选择 Git 仓库' })
     if (result.canceled) return null
     const info = await inspect(result.filePaths[0])
@@ -71,6 +75,27 @@ exports.start = async ({ handle, emit, dir, cache, legacy }) => {
     config.repos.push(repo); await save(); log(repo, '仓库已添加，可以开始同步。')
     branchIndex.refreshKnown(repo)
     return { repo, branches: info.branches, config }
+  }
+  handle('choose',choose)
+  handle('terminal-add',(_,folder)=>choose(async()=>({filePaths:[path.resolve(folder)]})))
+  handle('terminal-query',async (_,folder,kind)=>{
+    const info=await inspect(path.resolve(folder))
+    if(kind==='branches')return listBranches(info.root,info.defaultBranch)
+    if(kind==='changes')return listChanges(info.root)
+    if(kind==='worktrees'){
+      const data=await git(info.root,['worktree','list','--porcelain','-z'])
+      return data.split('\0\0').filter(Boolean).map(entry=>Object.fromEntries(entry.split('\0').filter(Boolean).map(row=>{
+        const [key,...parts]=row.split(' ');return [key,parts.join(' ')||true]
+      })))
+    }
+    throw Error('未知查询')
+  })
+  handle('terminal-sync',async (_,folder)=>{
+    const repo=getRepo(folder),job=getJob(repo)
+    if(job.busy||job.pending)throw Error('正在检查，请稍候。')
+    await sync(repo)
+    if(job.syncResult.message.startsWith('检查失败'))throw Error(job.syncResult.message)
+    return job.syncResult
   })
   handle('inspect', async (native, folder) => inspect(getRepo(folder).path))
   handle('branches', async (native, folder, base, force) => {
@@ -201,6 +226,7 @@ exports.start = async ({ handle, emit, dir, cache, legacy }) => {
     branchIndex = createBranchIndex({ file: path.join(cache, 'branch-index.json'), list: listBranches,
       publish: (folder, base, result) => emit('branch-index', { folder, base, result }) })
     await branchIndex.load()
+    function startScheduler(){
     scheduler.restore(config.repos)
     for (const repo of config.repos) {
       branchIndex.refreshKnown(repo)
@@ -212,6 +238,7 @@ exports.start = async ({ handle, emit, dir, cache, legacy }) => {
         if (repo.cleanupEnabled && Date.now() - (getJob(repo).cleanup?.scannedAt || 0) >= (repo.minutes || 15) * 60000) refreshCleanup(repo)
       }
     }, 60000).unref()
+    }
     notify()
     return () => settingsWriting > 0 || [...jobs.values()].some(job => job.busy || job.pending)
 }

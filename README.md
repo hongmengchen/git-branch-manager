@@ -21,6 +21,20 @@
   <img src="docs/preview.png" width="100%" alt="Git Branch Manager · 仓库列表、目标分支与同步状态（示例数据）">
 </picture>
 
+## 终端和脚本
+
+下载 [Windows x64 通用包](https://github.com/hongmengchen/git-branch-manager/releases/latest/download/git-branch-manager-plugin.zip)，对照 SHA256SUMS.txt 校验后解压。独立终端需要 Node.js 24，可直接运行同名 .cmd。Desk 内置终端复用宿主运行时。安装桌面应用仍可使用原安装器。
+
+```powershell
+node cli.cjs --help
+node cli.cjs branches --project . --json
+node cli.cjs tui
+```
+
+支持 repos、branches、changes、worktrees、status。用 `add --project DIR --yes` 注册项目，`sync --project DIR --yes` 只同步已登记的仓库。查询不会启动定时同步。删除和清理仍在桌面端复核。
+
+TUI 用方向键选择、Enter 查看、Esc 返回、q 退出。普通命令不提示输入，`--json` 只向 stdout 输出结果。错误写入 stderr，退出码 0 表示成功、1 表示执行失败、2 表示用法错误、130 表示取消。取消等待不会撤销已提交给共享后台的操作。
+
 ## 使用
 
 需要 Git for Windows 和 Windows PowerShell。同步只做快进，工作区有变更、分支分叉或其他工作树正在使用目标分支时跳过。清理候选会在操作前复核，请仔细核对确认框。关闭窗口后托盘继续工作，退出最后一个客户端后停止调度。

@@ -168,6 +168,12 @@ function App() {
   async function choose() { await action(async () => { const result = await api.choose(); if (result) { selection.current++; setPage('sync'); setRepos(result.config.repos); setConfig(result.repo); setBranches(result.branches) } }) }
   async function remove() { await action(async () => { const result = await api.remove(config.path); setRepos(result.repos); if (result.repos.length) await selectRepo(result.repos[0]); else { selection.current++; setConfig({ path: '', branch: '', minutes: 15 }); setBranches([]) } }) }
   async function save(next) { const current = selection.current; await action(async () => { const saved = await api.configure(next); if (selection.current === current) setConfig(saved); setRepos(items => items.map(item => item.path === saved.path ? saved : item)) }) }
+  const [deskProject,setDeskProject]=useState('')
+  useEffect(()=>window.desk?.on('project',({project})=>{setQuery(project||'');setDeskProject(project||'')}),[])
+  useEffect(()=>{
+    const match=repos.find(r=>r.path.replaceAll('\\','/').toLowerCase()===deskProject.replaceAll('\\','/').toLowerCase())
+    if(match){selectRepo(match);setDeskProject('');setQuery('')}
+  },[deskProject,repos])
   const matchingRepos = repos.filter(repo => repo.path.toLowerCase().includes(query.trim().toLowerCase()))
   const selectableFiles = files.filter(canSelectFile)
   const visibleBranches = (branchData?.branches || []).filter(b => (branchFilter === 'all' || (branchFilter === 'local' ? b.local : b.remotes.length)) && (b.name.toLocaleLowerCase().includes(branchSearch.trim().toLocaleLowerCase()) || b.remotes.some(r => `${r.remote}/${b.name}`.toLocaleLowerCase().includes(branchSearch.trim().toLocaleLowerCase()))))

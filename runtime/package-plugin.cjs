@@ -8,7 +8,7 @@ async function build(){
   if(version!==require('../package.json').version) throw Error('Version mismatch')
   const root=path.resolve('bundled',id)
   fs.rmSync(root,{recursive:true,force:true})
-  for(const file of ['plugin.json','dist','electron','assets/icon.png']){
+  for(const file of ['plugin.json','cli.cjs',id+'.cmd','runtime/terminal.cjs','runtime/service.cjs','runtime/worker.cjs','dist','electron','assets/icon.png']){
     fs.cpSync(file,path.join(root,file),{recursive:true,filter:file=>!file.endsWith('.test.cjs')})
   }
   if(id==='git-branch-manager') fs.copyFileSync('sync.ps1',path.join(root,'sync.ps1'))

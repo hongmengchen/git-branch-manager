@@ -54,6 +54,17 @@ jobs:
       - run: node scripts/verify-update.cjs
       - run: npm run smoke
       - run: Copy-Item *-plugin.zip release
+      - name: Universal package contract
+        shell: pwsh
+        run: |
+          $m=Get-Content plugin.json -Raw|ConvertFrom-Json
+          $zip=Get-ChildItem -Path . -Recurse -Filter "$($m.id)-plugin.zip" | Select-Object -First 1
+          if(!$zip){ throw 'Universal zip missing' }
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath "$env:RUNNER_TEMP/portable"
+          $v=node "$env:RUNNER_TEMP/portable/cli.cjs" --version --json | ConvertFrom-Json
+          if ($LASTEXITCODE -or $v.version -ne $m.version -or $v.id -ne $m.id) {throw 'CLI version mismatch'}
+          node "$env:RUNNER_TEMP/portable/cli.cjs" --help
+          if ($LASTEXITCODE) {throw 'CLI help failed'}
       - name: Current-user installation smoke test
         run: |
           $setup = (Get-Item release/*-Setup-*.exe).FullName
