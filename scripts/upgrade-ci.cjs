@@ -27,8 +27,12 @@ async function run(){
   const window=await app.firstWindow()
   const version=await app.evaluate(({app})=>app.getVersion())
   assert.equal(version,'1.0.0')
-  await window.waitForFunction(async()=>!(await window.host.invoke('state')).working)
-  await window.evaluate(()=>window.host.invoke('select','settings'))
+  await window.waitForFunction(async()=>{
+    if(!window.host)return false
+    const state=await window.host.invoke('state')
+    return state.active && !state.working && state.update!=='idle'
+  },null,{timeout:60000})
+  await window.getByRole('button',{name:'设置',exact:true}).click()
   const install=window.getByRole('button',{name:'重启并安装'})
   await window.waitForFunction(async()=>['ready','available','downloading','error'].includes((await window.host.invoke('state')).update),null,{timeout:60000})
   const state = await window.evaluate(()=>window.host.invoke('state'))
@@ -37,7 +41,7 @@ async function run(){
   await install.waitFor({timeout:90000})
   console.log('Downloaded installer via installed app',version)
   const closed=app.waitForEvent('close',{timeout:60000})
-  await install.click().catch(error=>{if(!app.process().exitCode && app.process().exitCode!==0)throw error})
+  await install.click().catch(error=>{if(!window.isClosed())throw error})
   await closed
   for(let i=0;i<100;i++){
     await delay(1000)
