@@ -10,6 +10,8 @@ function redact(text) {
   return stripVTControlCharacters(String(text))
     .replace(/(?:https?|ssh|git|file):\/\/[^\s'"]+|(?:\S+@)?[\w.-]+:[\w./-]+\.git\b/gi, '[remote]')
     .replace(/(?:authorization|private-token|password|passwd|access_token|token|secret|api[_-]?key)\s*[:=]\s*[^\r\n]+/gi, '[redacted]')
+    .replace(/(--(?:token|password|access-token|private-token)\s+)(?:"[^"\r\n]*"|'[^'\r\n]*'|\S+)/gi, '$1[redacted]')
+    .replace(/\bBearer\s+[^\s'"]+/gi,'Bearer [redacted]')
     .replace(/\b(?:glpat-|github_pat_|gh[pousr]_)[\w-]+/gi, '[redacted]')
     .replace(/[\x00-\x08\x0b-\x1f\x7f\u202a-\u202e]/g, ' ').trim()
 }
@@ -17,7 +19,16 @@ function redact(text) {
 function diagnostic(err) {
   // --porcelain puts per-ref push failures on stdout. stderr may contain only the generic footer.
   const text = [err.stdout, err.stderr].filter(Boolean).join('\n') || err.message
-  const output = redact(text).slice(-4096)
+  const cleaned = redact(text)
+  const output = cleaned.length>16384 ? cleaned.slice(0,8192)+'\n… 输出过长，中间内容已省略 …\n'+cleaned.slice(-8192) : cleaned
+  // Only classify explicit local hook failures. A push footer alone proves nothing.
+  const prePush=cleaned.match(/^(?!remote:)[^\r\n]*?\bhusky\s*-\s*pre-push (?:script |hook )?failed(?:\s*\(code (\d+)\))?/im)
+  if (!err.killed && prePush) {
+    const codes=[...new Set(cleaned.match(/\bTS\d{4,5}\b/g)||[])].slice(0,6)
+    const why=codes.length?'TypeScript 类型检查失败（'+codes.join('、')+'）':/typecheck:.*tsc\b/i.test(cleaned)?'类型检查失败':'本地检查失败'
+    const status=prePush[1]?'（退出码 '+prePush[1]+'）':''
+    return {code:'local-pre-push',hint:'本地 Husky pre-push 拦截了推送'+status+'。'+why+'，请修复后重新审查。',output,exit:err.code??null}
+  }
   const cases = [
     [/protected branch|protected ref|not allowed to delete.*protected/i, 'protected', '远端保护规则拒绝删除。请核对分支保护设置。'],
     [/stale info|cannot lock ref|expected [a-f0-9]{7,}|状态已变化/i, 'changed', '引用或工作区已变化，请重新扫描并审查。'],
@@ -213,4 +224,15 @@ async function removeCandidate(repo, protectedBranch, candidate, {report,remote=
     throw err
   }
 }
-module.exports={scanCleanup,removeCandidate,diagnostic,redact,parseWorktrees,identity}
+function failureLog(task,index){
+  const item=task?.items?.[index]
+  if(!Number.isInteger(index)||!item?.failure)throw Error('未找到失败记录。')
+  const last=item.steps?.at(-1),f=item.failure
+  return redact(['Git Branch Manager · 清理失败',new Date(task.started).toISOString(),
+    '仓库 '+task.repo,'目标 '+item.name,item.worktree&&'工作树 '+item.worktree,
+    last?.cwd&&'目录 '+last.cwd,last?.command&&'命令 '+last.command,
+    'Git 退出码 '+(f.exit??last?.exit??'未知'),item.completed?.length&&'已完成 '+item.completed.join('、'),
+    f.hint,'',f.output].filter(v=>typeof v==='string').join('\n'))
+}
+
+module.exports={failureLog,scanCleanup,removeCandidate,diagnostic,redact,parseWorktrees,identity}

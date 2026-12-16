@@ -17,7 +17,7 @@ const branches=['main',...candidates.map(c=>c.name)].map((name,i)=>({name,local:
 const current={name:candidates[1].name,label:'移除工作树',worktree:candidates[1].local.worktree,cwd:folder,command:'git -C "C:/demo/design-system" worktree remove -- "C:/demo/worktrees/navigation"',started:Date.now()}
 const task={id:'job',repo:folder,started:Date.now(),total:2,processed:1,done:1,failed:0,current}
 const items=[{name:candidates[0].name,status:'done',steps:[]},{name:current.name,status:'running',steps:[current]}]
-let confirmed
+let confirmed,copied
 ipcMain.handle('plugin',(event,method,...args)=>{
  if(method==='changes')return []
  if(method==='initial')return {config:{repos:[repo]},state:{jobs:{[folder]:{cleanup}},history:[],tasks:[]}}
@@ -28,6 +28,7 @@ ipcMain.handle('plugin',(event,method,...args)=>{
    event.sender.send('tool:cleanup-progress',{items:[task]})
    return task.id
  }
+ if(method==='cleanup-copy'){copied=args;return}
  if(method==='cleanup-log')return {...task,items}
  return null
 })
@@ -70,6 +71,9 @@ app.whenReady().then(async()=>{
  wc.send('tool:cleanup-progress',{items:[task]})
  await wait("document.querySelector('.task-error')?.innerText.includes('已完成的步骤')")
  assert(await js("document.querySelector('.task-main').scrollWidth<=document.querySelector('.task-main').clientWidth"))
+ await click('.copy-failure button')
+ await wait("document.querySelector('.copy-failure')?.innerText.includes('已复制')")
+ assert.deepEqual(copied,['job',1])
  await js("window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))")
  await wait("!document.querySelector('.task-drawer')")
  win.destroy()
