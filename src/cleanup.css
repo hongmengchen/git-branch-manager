@@ -61,3 +61,5 @@
   .task-meter i { transition:width 220ms ease-out }
   @keyframes task-appear { from { transform:translateX(26px); opacity:.5 } }
 }
+
+button.linked-review{font-size:11px;color:var(--accent);margin-inline:6px;flex-shrink:0;white-space:nowrap}

@@ -13,7 +13,7 @@ const scope = (item,remote) => [
   ...(remote ? item.remotes.map(r=>'远端 '+r.remote) : [])
 ].filter(Boolean).join(' · ')
 
-export function Cleanup({ repo, job, onChange, visible, onStart }) {
+export function Cleanup({association,repo, job, onChange, visible, onStart }) {
   const [selected,setSelected] = useState([])
   const [remote,setRemote] = useState(false)
   const [mode,setMode] = useState('merged')
@@ -66,11 +66,11 @@ export function Cleanup({ repo, job, onChange, visible, onStart }) {
       </> : <>
         {mode!=='merged' && <p className="cleanup-note">{mode==='review'?'以下线索不能证明已合并，仅供人工复核。':'这些分支和工作树不会进入删除队列。'}</p>}
         {!rows.length && !cleanup.scanning && !cleanup.error && <p className="cleanup-empty">{cleanup.scannedAt?'此分类暂无记录。':'点击扫描检查当前仓库，无需启用定时任务。'}</p>}
-        {rows.map(c=>mode!=='merged'?<div className="candidate" key={c.id}><strong>{c.name}</strong><p>{c.reason}</p>{c.worktree && <code>{c.worktree}</code>}</div>:
+        {rows.map(c=>mode!=='merged'?<div className="candidate" key={c.id}><strong>{c.name}</strong>{association?.(c.id)}<p>{c.reason}</p>{c.worktree && <code>{c.worktree}</code>}</div>:
           <label key={c.id} className="candidate">
             <input type="checkbox" disabled={busy||(!remote&&!c.local)} checked={selected.includes(c.id)}
               onChange={e=>setSelected(e.target.checked?[...selected,c.id]:selected.filter(id=>id!==c.id))}/>
-            <span><strong>{c.name}</strong><p>{c.recommendation.reasons.join(' · ')} · 落后 {c.recommendation.behind}</p>
+            <span><strong>{c.name}</strong>{association?.(c.id)}<p>{c.recommendation.reasons.join(' · ')} · 落后 {c.recommendation.behind}</p>
               {c.local?.worktree && <code>{c.local.worktree}</code>}
               {!!c.remotes.length && <small><Cloud size={12}/> {c.remotes.map(r=>r.remote).join(', ')} · {remote?'将一并删除':'保留远端'}</small>}
             </span>

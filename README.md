@@ -92,3 +92,7 @@ Windows x64，Node.js 24。依次执行 `npm ci`、`npm test`、`npm run build`�
 本项目采用 [MIT License](LICENSE)。第三方依赖遵循各自的许可证。
 
 发布统一使用 [Release channels](.github/workflows/release.yml)。参见 [渠道和版本规则](https://github.com/hongmengchen/harness-desk/blob/main/distribution/README.md)。
+
+## 关联清理
+
+在 Harness Desk 1.4+ 中启用 Harness Sessions 1.8+，从分支列表或清理候选进入关联审查。临时仓库不会加入同步配置。共享工作树需要全组选中，远端逐项选择和单独确认。已归档会话也参与检查。遇到保护条件请先处理原因，不会使用强制删除。
