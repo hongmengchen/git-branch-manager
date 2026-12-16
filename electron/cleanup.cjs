@@ -1,6 +1,6 @@
 const { execFile } = require('node:child_process')
 const { promisify, stripVTControlCharacters } = require('node:util')
-const { createHash } = require('node:crypto')
+const {createHash}=require('node:crypto')
 const exec = promisify(execFile)
 const { projectKey } = require('../runtime/terminal.cjs')
 const worktreeArgs = ['worktree','list','--porcelain','-z']
@@ -73,29 +73,82 @@ function parseWorktrees(raw) {
   })))
 }
 
-async function scanCleanup(repo, protectedBranch, { only, report } = {}) {
-  const run = (args, label = '复核分支', cwd = repo) => git(cwd,args,report,label)
-  const remotes = (await run(['remote'])).trim().split(/\r?\n/).filter(Boolean)
-  if (!remotes.includes('origin')) throw Error('需要 origin 远程仓库才能识别默认分支。')
-  const states = []
-  for (const remote of remotes) {
-    if (remote.startsWith('-')) throw Error('远程名称无效。')
-    const urls = (await run(['remote','get-url','--all',remote])).trim().split(/\r?\n/)
-    const push = (await run(['remote','get-url','--push','--all',remote])).trim().split(/\r?\n/)
-    if (urls.length !== 1 || push.length !== 1 || urls[0] !== push[0]) throw Error('读取和推送地址不一致，无法安全检查。')
-    const lines = (await run(['ls-remote','--symref',remote,'HEAD','refs/heads/*'],'核对远端 ' + remote)).trim().split(/\r?\n/)
-    const head = lines.find(line => /^ref: refs\/heads\/.+\tHEAD$/.test(line))
-    if (!head) throw Error('无法确认远程 ' + remote + ' 的默认分支。')
-    const defaultBranch = head.slice('ref: refs/heads/'.length,-5)
-    const refs = lines.map(line=>line.match(/^([0-9a-f]{40,64})\trefs\/heads\/(.+)$/)).filter(Boolean)
-      .map(m=>({oid:m[1],name:m[2]}))
-    states.push({ remote, defaultBranch, refs, names:new Set(refs.map(r=>`refs/heads/${r.name}`)), fingerprint:createHash('sha256').update(urls[0]).digest('hex') })
+const maxAge=5*60*1000
+
+// Server output can contain credentials and private hostnames. Only return classified hints.
+function remoteFailure(error) {
+  const text=error.stderr||error.message||''
+  const status=text.match(/(?:returned error:|HTTP(?:\/[\d.]+)?(?: error)?[: ]+)\s*([45]\d\d)\b/i)?.[1]
+  if(status)return 'HTTP '+status+(/^5/.test(status)?' · 远端服务异常':' · 请核对权限或地址')
+  if(error.killed||/timed? out/i.test(text))return '连接超时'
+  if(/not found|does not appear to be a git repository/i.test(text))return '仓库不存在或不可访问'
+  if(/permission denied|access denied|authentication failed/i.test(text))return '认证或访问权限不足'
+  if(/could not resolve|unable to access|unreachable|connection refused/i.test(text))return '网络或域名解析失败'
+  return '无法读取远端引用'
+}
+
+async function inspectRemotes(run,cache=new Map(),retry) {
+  const names=(await run(['remote'])).trim().split(/\r?\n/).filter(Boolean)
+  for(const key of cache.keys())if(!names.includes(key))cache.delete(key)
+  if(!names.includes('origin'))names.unshift('origin')
+  if(retry!==undefined && !names.includes(retry))throw Error('远端列表已变化，请刷新')
+  const states=[],remotes=[]
+  for(const remote of names){
+    const prior=cache.get(remote)
+    const failed=message=>{
+      const last=prior?.last
+      const info={remote,ok:false,at:Date.now(),message}
+      if(last)info.stale={at:last.at,defaultBranch:last.defaultBranch,branches:last.refs.map(r=>r.name)}
+      cache.set(remote,{info,last})
+      remotes.push(info)
+    }
+    if(remote.startsWith('-')){failed('远端名称无效');continue}
+    try{
+      const urls=(await run(['remote','get-url','--all',remote])).trim().split(/\r?\n/)
+      const push=(await run(['remote','get-url','--push','--all',remote])).trim().split(/\r?\n/)
+      if(!urls[0]||urls.length!==1||push.length!==1||urls[0]!==push[0]){
+        failed('读取和推送地址不一致');continue
+      }
+      const fingerprint=createHash('sha256').update(urls[0]).digest('hex')
+      if(retry && retry!==remote){
+        if(!prior){failed('尚未检查');continue}
+        if(!prior.info.ok){remotes.push(prior.info);continue}
+        const age=Date.now()-prior.last.at
+        if(prior.last.fingerprint!==fingerprint || age<0 || age>=maxAge){
+          failed('上次检查已过期或地址已变更，请重试');continue
+        }
+        states.push(prior.last)
+        remotes.push({...prior.info,reused:true})
+        continue
+      }
+      const lines=(await run(['ls-remote','--symref',remote,'HEAD','refs/heads/*'],'核对远端 '+remote)).trim().split(/\r?\n/)
+      const head=lines.find(line=>/^ref: refs\/heads\/.+\tHEAD$/.test(line))
+      if(!head){failed('无法确认默认分支');continue}
+      const defaultBranch=head.slice('ref: refs/heads/'.length,-5)
+      const refs=lines.map(line=>line.match(/^([0-9a-f]{40,64})\trefs\/heads\/(.+)$/)).filter(Boolean)
+        .map(m=>({oid:m[1],name:m[2]}))
+      if(!refs.some(r=>r.name===defaultBranch)){failed('默认分支引用缺失');continue}
+      const at=Date.now()
+      const last={remote,defaultBranch,refs,at,fingerprint,names:new Set(refs.map(r=>'refs/heads/'+r.name))}
+      const info={remote,ok:true,at,defaultBranch,count:refs.length}
+      cache.set(remote,{last,info})
+      states.push(last)
+      remotes.push(info)
+    }catch(error){failed(remoteFailure(error))}
   }
-  const origin = states.find(s=>s.remote==='origin')
-  const base = origin.refs.find(ref=>ref.name===origin.defaultBranch)
-  if (!base) throw Error('无法读取 origin 默认分支。')
+  return {states,remotes,partial:remotes.some(r=>!r.ok)}
+}
+
+async function scanCleanup(repo, protectedBranch, { only, report, cache, retry } = {}) {
+  const run = (args, label = '复核分支', cwd = repo) => git(cwd,args,report,label)
+  // Every destructive review bypasses the retry cache, including linked cleanup.
+  const {states,remotes,partial}=await inspectRemotes(run,only?undefined:cache,only?undefined:retry)
+  const origin=states.find(s=>s.remote==='origin')
+  const base=origin?.refs.find(ref=>ref.name===origin.defaultBranch)
+  const unavailable=error=>({base:'',candidates:[],review:[],blocked:[],partial:true,unavailable:true,error,remotes})
+  if(!base)return unavailable('无法确认 origin 默认分支，清理已停用。')
   try { await run(['cat-file','-e',base.oid+'^{commit}']) }
-  catch { throw Error('默认分支的最新提交尚未获取，请先同步或运行 git fetch。') }
+  catch { return unavailable('默认分支的最新提交尚未获取，请先同步或运行 git fetch。') }
   const activeRoot = projectKey((await run(['rev-parse','--show-toplevel'])).trim())
   const protectedNames = new Set([protectedBranch,...states.map(s=>s.defaultBranch)])
   const worktrees = parseWorktrees(await run(worktreeArgs,'核对工作树'))
@@ -114,7 +167,7 @@ async function scanCleanup(repo, protectedBranch, { only, report } = {}) {
     const wt=worktrees.find(w=>w.branch===ref)
     item.local={oid,worktree:wt?.worktree||''}
     const source=states.find(s=>s.remote===remote)
-    item.gone=!!source && upstream?.startsWith('refs/heads/') && !source.names.has(upstream)
+    item.gone=!partial && !!source && upstream?.startsWith('refs/heads/') && !source.names.has(upstream)
   }
   for (const state of states) for (const ref of state.refs) {
     group(ref.name).remotes.push({remote:state.remote,oid:ref.oid, fingerprint:state.fingerprint})
@@ -172,15 +225,16 @@ async function scanCleanup(repo, protectedBranch, { only, report } = {}) {
     const reasons=['已合并']
     if(item.gone) reasons.push('上游已删除')
     if(wt) reasons.push('工作树干净')
-    if(!item.remotes.length && !item.detached) reasons.push('仅本地')
+    if(partial && !item.detached){item.readOnly=true;reasons.push('远端未全部核实，仅供查看')}
+    if(!partial && !item.remotes.length && !item.detached) reasons.push('仅本地')
     if(age>=30) reasons.push('最近提交距今 '+age+' 天')
-    item.recommendation={age,behind,reasons,score:(item.gone?40:0)+(item.remotes.length?0:20)+(wt?10:0)+Math.min(15,Math.floor((age||0)/7))+Math.min(10,behind)}
+    item.recommendation={age,behind,reasons,score:(item.gone?40:0)+(partial||item.remotes.length?0:20)+(wt?10:0)+Math.min(15,Math.floor((age||0)/7))+Math.min(10,behind)}
     candidates.push(item)
   }
   await Promise.all(Array.from({length:only || report ? 1 : 4},worker))
   for (const rows of [review,blocked]) rows.sort((a,b)=>a.name.localeCompare(b.name))
   candidates.sort((a,b)=>b.recommendation.score-a.recommendation.score||a.name.localeCompare(b.name))
-  return {base:'origin/'+origin.defaultBranch,candidates,review,blocked}
+  return {base:'origin/'+origin.defaultBranch,candidates,review,blocked,partial,remotes}
 }
 
 function identity({id,name,base,local,remotes,detached}) {
@@ -188,8 +242,10 @@ function identity({id,name,base,local,remotes,detached}) {
 }
 
 async function removeCandidate(repo, protectedBranch, candidate, {report,remote=false}={}) {
+  if(candidate.readOnly)throw Error('过期或不完整的记录仅供查看，请重新审查。')
   const result=await scanCleanup(repo,protectedBranch,{only:candidate.id,report})
   const current=result.candidates.find(item=>item.id===candidate.id)
+  if(result.unavailable || current?.readOnly)throw Error(result.error || '远端未全部核实，请重试后重新审查。')
   if (!current || identity(current)!==identity(candidate)) throw Error('分支、基准或工作区状态已变化，请重新审查。')
   if (!remote && !current.local) throw Error('没有可清理的本地引用。')
   const completed=[]
@@ -235,4 +291,4 @@ function failureLog(task,index){
     f.hint,'',f.output].filter(v=>typeof v==='string').join('\n'))
 }
 
-module.exports={failureLog,scanCleanup,removeCandidate,diagnostic,redact,parseWorktrees,identity}
+module.exports={remoteFailure,failureLog,scanCleanup,removeCandidate,diagnostic,redact,parseWorktrees,identity}

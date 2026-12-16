@@ -118,14 +118,29 @@ exports.start = async ({ handle, emit, dir, cache, legacy }) => {
     if (!url) throw new Error('暂不支持此远程仓库的网站链接（支持 GitHub 和 GitLab.com）。')
     await native("external",url)
   })
-  async function refreshCleanup(repo) {
+  const snapshots=new WeakMap()
+  async function refreshCleanup(repo,retry) {
     const job = getJob(repo)
     if (job.busy || job.pending) return
     job.busy = true
     job.cleanup = { ...job.cleanup, scanning: true, error: '' }; notify()
-    try { const result = await scanCleanup(repo.path, repo.branch); job.cleanup = { ...job.cleanup, ...result, scanId: randomUUID(), scannedAt: Date.now(), scanning: false } }
-    catch (error) { job.cleanup = { ...job.cleanup, candidates: [], review: [], blocked: [], scannedAt: Date.now(), scanning: false, error: (error.failure || diagnostic(error)).output } }
-    finally { job.busy = false; notify() }
+    const saved=snapshots.get(job)||{cache:new Map()}
+    snapshots.set(job,saved)
+    try {
+      const result=await scanCleanup(repo.path,repo.branch,{cache:saved.cache,retry})
+      const scannedAt=Date.now()
+      if(!result.partial)saved.last={...result,scannedAt}
+      job.cleanup={...result,scanId:randomUUID(),scannedAt,scanning:false}
+    } catch(error){
+      job.cleanup={unavailable:true,partial:true,scanning:false,scannedAt:Date.now(),error:(error.failure || diagnostic(error)).output}
+    } finally {
+      if(job.cleanup.unavailable && saved.last){
+        const {base,scannedAt,candidates,review,blocked}=saved.last
+        Object.assign(job.cleanup,{base,staleAt:scannedAt,candidates:candidates.map(c=>({...c,readOnly:true})),review,blocked})
+      }
+      job.busy=false
+      notify()
+    }
   }
   handle('cleanup-toggle', async (native, folder, enabled) => {
     const repo = getRepo(folder), job = getJob(repo)
@@ -136,10 +151,11 @@ exports.start = async ({ handle, emit, dir, cache, legacy }) => {
     if (enabled) refreshCleanup(repo); else { job.cleanup = null; notify() }
     return { ...repo }
   })
-  handle('cleanup-refresh', async (_, folder) => {
+  handle('cleanup-refresh', async (_, folder, retry) => {
     const repo=getRepo(folder)
     if (getJob(repo).busy || getJob(repo).pending) throw Error('仓库正在处理任务，请稍候。')
-    refreshCleanup(repo)
+    if(retry!==undefined && !getJob(repo).cleanup?.remotes?.some(r=>r.remote===retry))throw Error('请刷新远端列表')
+    refreshCleanup(repo,retry)
   })
   handle('cleanup-copy', (native,id,index)=>native('copy',failureLog(tasks.get(id),index)))
   handle('cleanup-log', (_, id) => {
@@ -168,6 +184,7 @@ exports.start = async ({ handle, emit, dir, cache, legacy }) => {
     const result=await scanCleanup(main,repo.branch,{only:id})
     const candidate=result.candidates.find(c=>c.id===id)
     const reason=[...result.blocked,...result.review].find(c=>c.id===id)?.reason
+    if(result.unavailable || candidate?.readOnly)throw Error(result.error || '远端未全部核实，无法关联清理。')
     if(!candidate)throw Error(reason || '未找到可清理的分支或工作树')
     if(known.some(r=>r.branch===candidate.name || (candidate.local?.worktree && projectKey(r.path)===projectKey(candidate.local.worktree))))throw Error('受关注的工作树或同步目标不可移除')
     return {common,main,trees,known,repo,candidate}
@@ -238,7 +255,7 @@ exports.start = async ({ handle, emit, dir, cache, legacy }) => {
       throw Error('仓库忙或候选已更新，请重新审查。')
     }
     const candidates=ids.map(id=>available.find(item=>item.id===id))
-    if (candidates.some(c=>!c || (!remote && !c.local))) throw Error('清理范围已变化，请重新审查。')
+    if (candidates.some(c=>!c || c.readOnly || job.cleanup.unavailable || (!remote && !c.local))) throw Error('清理范围已变化，请重新审查。')
     job.busy=true
     notify()
     try {

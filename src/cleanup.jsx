@@ -13,6 +13,35 @@ const scope = (item,remote) => [
   ...(remote ? item.remotes.map(r=>'远端 '+r.remote) : [])
 ].filter(Boolean).join(' · ')
 
+function RemoteReview({cleanup,busy,retry}){
+  const [expanded,setExpanded]=useState(false)
+  const rows=cleanup.remotes||[]
+  if(!rows.length)return null
+  const failed=rows.filter(r=>!r.ok)
+  const stamp=at=>new Date(at).toLocaleString('zh-CN',{hour12:false})
+  return <div className="remote-status">
+    <div className="remote-line">
+      <span>{rows.length-failed.length}/{rows.length} 个远端可用</span>
+      <button className="branch-link" type="button" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}>{expanded?'收起远端':'远程管理'}</button>
+    </div>
+    {(expanded?rows:failed).map(row=><div key={row.remote} className="remote-detail">
+      <div className="remote-line">
+        <strong>{row.remote}</strong>
+        <button className="secondary" disabled={busy} onClick={()=>retry(row.remote)}>{row.ok?'单独检查':'重试'}</button>
+      </div>
+      <div className={row.ok?'':'remote-failed'}>{row.ok?row.defaultBranch+' · '+row.count+' 个分支':row.message}</div>
+      <small>{row.reused?'沿用检查结果 · ':''}{stamp(row.at)}</small>
+      {row.stale&&<details><summary>已过期 · 仅供查看 · {row.stale.branches.length} 个分支</summary>
+        <small>{stamp(row.stale.at)} · {row.stale.defaultBranch}</small>
+        <div className="remote-refs">{row.stale.branches.join(' · ')}</div>
+      </details>}
+    </div>)}
+    {expanded&&<p>在仓库内用 <code>git remote -v</code> 检查地址，用 <code>git remote set-url &lt;名称&gt; &lt;新地址&gt;</code> 调整配置后重试。请勿分享含凭据的地址。</p>}
+    {cleanup.staleAt?<p className="remote-failed">以下为 {stamp(cleanup.staleAt)} 的上次完整结果，已过期，仅供查看。</p>:
+      !!failed.length&&<p>仅展示可核实的引用。未能核实所有默认分支，分支清理暂停。</p>}
+  </div>
+}
+
 export function Cleanup({association,repo, job, onChange, visible, onStart }) {
   const [selected,setSelected] = useState([])
   const [remote,setRemote] = useState(false)
@@ -23,7 +52,7 @@ export function Cleanup({association,repo, job, onChange, visible, onStart }) {
   const cleanup=job.cleanup || {}
   const busy=!!job.busy
   const candidates=cleanup.candidates || []
-  const options=candidates.filter(c=>remote || c.local)
+  const options=candidates.filter(c=>!cleanup.unavailable && !c.readOnly && (remote || c.local))
   const chosen=options.filter(c=>selected.includes(c.id))
   const rows=mode==='merged'?[...candidates]:cleanup[mode] || []
   if (mode==='merged' && sort!=='rank') rows.sort((a,b)=>(sort==='desc'?1:-1)*(b.recommendation.behind-a.recommendation.behind))
@@ -57,6 +86,8 @@ export function Cleanup({association,repo, job, onChange, visible, onStart }) {
       </>}
     </div>
     <div className="cleanup-scroll" key={review?'confirm':mode} tabIndex={0}>
+      {!review&&<RemoteReview cleanup={cleanup} busy={busy} retry={remote=>run(()=>api.cleanupRefresh(repo.path,remote))}/>}
+      {cleanup.staleAt&&!cleanup.remotes&&<p role="alert">上次结果已过期，仅供查看。</p>}
       {(error||cleanup.error) && <div className="error" role="alert">{error||cleanup.error}</div>}
       {cleanup.scanning && <div className="scan-line" role="status"><RefreshCw className="spin" size={14}/> 正在检查引用与工作树…</div>}
       {review ? <>
@@ -66,20 +97,20 @@ export function Cleanup({association,repo, job, onChange, visible, onStart }) {
       </> : <>
         {mode!=='merged' && <p className="cleanup-note">{mode==='review'?'以下线索不能证明已合并，仅供人工复核。':'这些分支和工作树不会进入删除队列。'}</p>}
         {!rows.length && !cleanup.scanning && !cleanup.error && <p className="cleanup-empty">{cleanup.scannedAt?'此分类暂无记录。':'点击扫描检查当前仓库，无需启用定时任务。'}</p>}
-        {rows.map(c=>mode!=='merged'?<div className="candidate" key={c.id}><strong>{c.name}</strong>{association?.(c.id)}<p>{c.reason}</p>{c.worktree && <code>{c.worktree}</code>}</div>:
+        {rows.map(c=>mode!=='merged'?<div className="candidate" key={c.id}><strong>{c.name}</strong>{!cleanup.unavailable&&!c.readOnly&&association?.(c.id)}<p>{c.reason}</p>{c.worktree && <code>{c.worktree}</code>}</div>:
           <label key={c.id} className="candidate">
-            <input type="checkbox" disabled={busy||(!remote&&!c.local)} checked={selected.includes(c.id)}
+            <input type="checkbox" disabled={busy||cleanup.unavailable||c.readOnly||(!remote&&!c.local)} checked={selected.includes(c.id)}
               onChange={e=>setSelected(e.target.checked?[...selected,c.id]:selected.filter(id=>id!==c.id))}/>
-            <span><strong>{c.name}</strong>{association?.(c.id)}<p>{c.recommendation.reasons.join(' · ')} · 落后 {c.recommendation.behind}</p>
+            <span><strong>{c.name}</strong>{!cleanup.unavailable&&!c.readOnly&&association?.(c.id)}<p>{c.recommendation.reasons.join(' · ')} · 落后 {c.recommendation.behind}</p>
               {c.local?.worktree && <code>{c.local.worktree}</code>}
-              {!!c.remotes.length && <small><Cloud size={12}/> {c.remotes.map(r=>r.remote).join(', ')} · {remote?'将一并删除':'保留远端'}</small>}
+              {!!c.remotes.length && <small><Cloud size={12}/> {c.remotes.map(r=>r.remote).join(', ')} · {remote&&!c.readOnly?'将一并删除':'保留远端'}</small>}
             </span>
           </label>)}
       </>}
     </div>
     {mode==='merged' && <div className="cleanup-actions">
       {review ? <><button className="secondary" disabled={busy} onClick={()=>setReview(false)}><ArrowLeft size={14}/>返回</button><button className="primary" disabled={busy||!chosen.length} onClick={confirm}>确认范围 · {chosen.length} 项</button></> :
-        <><label><input type="checkbox" disabled={busy} checked={remote} onChange={e=>{setRemote(e.target.checked);setSelected([])}}/> 包含远端</label>
+        <><label><input type="checkbox" disabled={busy||cleanup.partial} checked={remote} onChange={e=>{setRemote(e.target.checked);setSelected([])}}/> 包含远端</label>
         <button className="primary" disabled={!chosen.length||busy} onClick={()=>setReview(true)}>审查清理 {chosen.length||''}<ArrowRight size={14}/></button></>}
     </div>}
   </aside>

@@ -17,8 +17,9 @@ const branches=['main',...candidates.map(c=>c.name)].map((name,i)=>({name,local:
 const current={name:candidates[1].name,label:'移除工作树',worktree:candidates[1].local.worktree,cwd:folder,command:'git -C "C:/demo/design-system" worktree remove -- "C:/demo/worktrees/navigation"',started:Date.now()}
 const task={id:'job',repo:folder,started:Date.now(),total:2,processed:1,done:1,failed:0,current}
 const items=[{name:candidates[0].name,status:'done',steps:[]},{name:current.name,status:'running',steps:[current]}]
-let confirmed,copied
+let confirmed,copied,retried
 ipcMain.handle('plugin',(event,method,...args)=>{
+ if(method==='cleanup-refresh'){retried=args;return}
  if(method==='changes')return []
  if(method==='initial')return {config:{repos:[repo]},state:{jobs:{[folder]:{cleanup}},history:[],tasks:[]}}
  if(method==='inspect')return {branches:['main']}
@@ -50,6 +51,20 @@ app.whenReady().then(async()=>{
  await click('.cleanup-modes button:nth-child(2)')
  await wait("document.body.innerText.includes('squash')")
  await click('.cleanup-modes button:first-child')
+ const partial={...cleanup,partial:true,scanId:'partial',candidates:candidates.map(c=>({...c,readOnly:true})),
+    remotes:[{remote:'origin',ok:true,at:Date.now(),count:12,defaultBranch:'main'},
+    {remote:'mirror',ok:false,at:Date.now(),message:'HTTP 500 · 远端服务异常',stale:{at:Date.now()-600000,branches:['old-feature'],defaultBranch:'main'}}]}
+ const send=report=>wc.send('tool:state',{jobs:{[folder]:{cleanup:report}},history:[],tasks:[]})
+ send(partial)
+ await wait("document.querySelector('.remote-status')?.innerText.includes('HTTP 500')")
+ assert(await js("document.querySelector('.candidate input').disabled && document.querySelector('.cleanup-actions .primary').disabled"))
+ await click('.remote-detail button')
+ assert.deepEqual(retried,[folder,'mirror'])
+ await click('.remote-line .branch-link')
+ await wait("document.querySelector('.remote-status')?.innerText.includes('origin')")
+ await click('.remote-status summary')
+ await wait("document.querySelector('.remote-status')?.innerText.includes('old-feature')")
+ send(cleanup)
  await click('.candidate:nth-child(1) input')
  await click('.candidate:nth-child(2) input')
  await preview('-list')

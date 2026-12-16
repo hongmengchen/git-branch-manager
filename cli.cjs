@@ -11,18 +11,18 @@ async function review(call,o) {
  const reports=[]
  for(const project of projects){
   try {
-   const {base,candidates,review,blocked}=await call('cleanup-review',project)
+   const {base,candidates,review,blocked,partial,remotes,error}=await call('cleanup-review',project)
    const matches=item=>(!o.id||o.id===item.id)&&(!o.search||item.name.toLowerCase().includes(o.search.toLowerCase()))
    const items=[]
    for(const item of candidates.filter(matches)){
     const {age,behind,reasons}=item.recommendation
-    items.push({id:item.id,kind:'merged',name:item.name,age,behind,reasons,
+    items.push({id:item.id,kind:'merged',readOnly:item.readOnly,name:item.name,age,behind,reasons,
      local:!!item.local&&!item.detached,worktree:item.local?.worktree||undefined,
      remotes:item.remotes.map(r=>r.remote)})
    }
    for(const item of review.filter(matches))items.push({...item,kind:'review'})
    if(o.id||o.search)for(const item of blocked.filter(matches))items.push({...item,kind:'blocked'})
-   reports.push({project,base,merged:candidates.length,review:review.length,blocked:blocked.length,
+   reports.push({project,base,...(partial&&{partial,error,unavailableRemotes:remotes.filter(r=>!r.ok)}),merged:candidates.length,review:review.length,blocked:blocked.length,
     more:items.length>limit*page,items:items.slice((page-1)*limit,page*limit)})
   } catch(e){
    if(projects.length===1)throw e
@@ -54,7 +54,7 @@ const adapter={
  },
  rows(name,data){
  if(name==='review'||name==='next-review')return data.reports.flatMap(r=>[
-  {label:r.project+'  '+(r.error||('已合并 '+r.merged+'  需复核 '+r.review+'  已保护 '+r.blocked)),value:{...r,items:undefined}},
+  {label:r.project+'  '+(r.partial?'部分远端不可用 · ':'')+(r.error||('已合并 '+r.merged+'  需复核 '+r.review+'  已保护 '+r.blocked)),value:{...r,items:undefined}},
   ...r.items.map(value=>({value,label:(value.kind==='merged'?'✓ 已合并  ':'? 需复核  ')+value.name+'   '+(value.reason||value.reasons.join(' · '))})),
   ...(r.more?[{label:'下一页 →',next:'next-review',opts:{nextPage:String(data.page+1),project:r.project}}]:[])
  ])

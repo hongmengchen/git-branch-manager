@@ -72,3 +72,13 @@ button.linked-review{font-size:11px;color:var(--accent);margin-inline:6px;flex-s
 .copy-failure button:hover{background:var(--base);border-color:var(--line)}
 .copy-failure button:focus-visible{outline:2px solid var(--accent)}
 @media(prefers-reduced-motion:no-preference){.copy-failure button svg{animation:copy-in .16s ease-out}@keyframes copy-in{from{opacity:.35;transform:scale(.88)}}}
+
+.remote-status { padding:10px 0; border-bottom:1px solid var(--line); color:var(--muted); overflow-wrap:anywhere }
+.remote-line { display:flex; align-items:center; justify-content:space-between; gap:8px }
+.remote-detail { margin:6px 0; line-height:1.65 }
+.remote-detail strong { color:var(--ink); min-width:0 }
+.remote-detail .secondary { height:25px; flex:none }
+.remote-status .remote-failed { color:var(--warn,#c06632) }
+.remote-status summary { cursor:pointer; margin-top:4px }
+.remote-refs { max-height:112px; overflow:auto; padding:5px 0 }
+.remote-status p { margin:6px 0 0; line-height:1.6 }
