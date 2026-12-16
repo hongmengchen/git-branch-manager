@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { ArrowLeft, ArrowRight, CheckCircle2, CircleAlert, Cloud, FolderGit2, ListChecks, RefreshCw, Terminal, X } from 'lucide-react'
+import { Copy, Check, ArrowLeft, ArrowRight, CheckCircle2, CircleAlert, Cloud, FolderGit2, ListChecks, RefreshCw, Terminal, X } from 'lucide-react'
 import { api } from './api.js'
 import './cleanup.css'
 
@@ -102,13 +102,35 @@ export function TaskDock({tasks,open}) {
   </button>
 }
 
-function TaskItem({item}) {
+function CopyFailure({id,index}) {
+  const [state,setState]=useState('')
+  useEffect(()=>{
+    if(state!=='done'&&state!=='failed')return
+    const timer=setTimeout(()=>setState(''),2200)
+    return ()=>clearTimeout(timer)
+  },[state])
+  async function copy(){
+    setState('busy')
+    try{await window.desk.invoke('cleanup-copy',id,index);setState('done')}
+    catch{setState('failed')}
+  }
+  const message=state==='done'?'已复制':state==='failed'?'复制失败，请手动选择日志':''
+  return <div className="copy-failure">
+    <span role="status">{message}</span>
+    <button type="button" disabled={state==='busy'} onClick={copy} aria-label="复制错误日志"
+      title="复制脱敏日志，包含本地路径、目标和失败命令">
+      {state==='done'?<Check size={15}/>:<Copy size={15}/>}
+    </button>
+  </div>
+}
+
+function TaskItem({item,id,index}) {
   const failure=item.failure
   return <details className="task-item" open={!!failure || item.status==='running'}>
     <summary><span>{item.name}</span><b data-state={item.status}>{item.completed?.length?'部分完成':status[item.status]}</b></summary>
     {item.worktree && <code>{item.worktree}</code>}
     {failure && <div className="task-error">
-      <strong>{failure.hint}</strong>
+      <div className="failure-title"><strong>{failure.hint}</strong><CopyFailure id={id} index={index}/></div>
       {!!item.completed?.length && <p>已完成 · {item.completed.join('、')}</p>}
       <pre>{failure.output}</pre>
     </div>}
@@ -158,7 +180,7 @@ export function TaskDrawer({tasks,id,setId,warning}) {
       </div>
       {(error||warning) && <p role="alert">{error||warning}</p>}
       <h3>执行记录</h3>
-      {detail?.id===task.id && detail.items.map((item,i)=><TaskItem item={current && i===task.processed ? {...item,status:'running',steps:[]} : item} key={task.id+i}/>)}
+      {detail?.id===task.id && detail.items.map((item,i)=><TaskItem id={task.id} index={i} item={current && i===task.processed ? {...item,status:'running',steps:[]} : item} key={task.id+i}/>)}
     </div>
   </aside>
 }

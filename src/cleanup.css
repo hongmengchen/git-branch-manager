@@ -63,3 +63,12 @@
 }
 
 button.linked-review{font-size:11px;color:var(--accent);margin-inline:6px;flex-shrink:0;white-space:nowrap}
+
+.failure-title,.copy-failure{display:flex;gap:6px;align-items:flex-start;justify-content:space-between}
+.failure-title strong{min-width:0;overflow-wrap:anywhere}
+.copy-failure{flex:none;align-items:center;position:relative}
+.copy-failure span:not(:empty){position:absolute;right:32px;background:var(--base);color:var(--ink);box-shadow:0 2px 8px #0002;border-radius:5px;padding:4px 6px;white-space:nowrap;pointer-events:none}
+.copy-failure button{display:grid;place-items:center;width:28px;height:28px;padding:0;border-radius:6px;background:transparent;color:inherit;border:1px solid transparent;cursor:pointer}
+.copy-failure button:hover{background:var(--base);border-color:var(--line)}
+.copy-failure button:focus-visible{outline:2px solid var(--accent)}
+@media(prefers-reduced-motion:no-preference){.copy-failure button svg{animation:copy-in .16s ease-out}@keyframes copy-in{from{opacity:.35;transform:scale(.88)}}}

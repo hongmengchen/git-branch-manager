@@ -11,7 +11,7 @@ const { assertNoLegacySync } = require('./legacy-sync.cjs')
 const { listBranches } = require('./branches.cjs')
 const { createBranchIndex } = require('./branch-index.cjs')
 const { branchUrl } = require('./branch-url.cjs')
-const { scanCleanup, diagnostic, parseWorktrees, identity } = require('./cleanup.cjs')
+const { failureLog, scanCleanup, diagnostic, parseWorktrees, identity } = require('./cleanup.cjs')
 const { createTasks } = require('./cleanup-tasks.cjs')
 const { randomUUID } = require('node:crypto')
 
@@ -141,6 +141,7 @@ exports.start = async ({ handle, emit, dir, cache, legacy }) => {
     if (getJob(repo).busy || getJob(repo).pending) throw Error('仓库正在处理任务，请稍候。')
     refreshCleanup(repo)
   })
+  handle('cleanup-copy', (native,id,index)=>native('copy',failureLog(tasks.get(id),index)))
   handle('cleanup-log', (_, id) => {
     if (!id) return tasks.list()
     const task=tasks.get(id)

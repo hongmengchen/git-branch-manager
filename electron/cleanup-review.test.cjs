@@ -162,3 +162,46 @@ test('linked review locks temporary repo, protects edits, limits remote selectio
  await assert.rejects(execute(next),/范围/)
  assert.deepEqual(JSON.parse(await fs.readFile(path.join(root,'cfg','settings.json'))).repos,[])
 })
+
+test('classifies local husky pre-push, upgrades saved failures and copies only sanitized evidence',async t=>{
+ const cache=await fs.mkdtemp(path.join(os.tmpdir(),'cleanup-diagnostic-'))
+ t.after(()=>fs.rm(cache,{recursive:true,force:true}))
+ const stderr="info: glab not found --token secret-value\nerror TS2305: missing export\nerror TS7006: parameter\nhusky - pre-push script failed (code 2)\nerror: failed to push some refs to 'ssh://user:pass@git.invalid/team/demo.git'"
+ const failure=diagnostic({stderr,code:1})
+ assert.equal(failure.code,'local-pre-push')
+ assert.match(failure.hint,/退出码 2.*TS2305.*TS7006/)
+ assert.equal(diagnostic({stderr:'remote: husky - pre-push script failed (code 2)\n! [remote rejected] (pre-receive hook declined)'}).code,'hook')
+ assert.equal(diagnostic({stderr:'info: glab not found\nerror: failed to push some refs'}).code,'unknown')
+ const task={id:'example',started:123,repo:'project',ended:456,items:[{name:'topic',status:'failed',failure:{code:'unknown',output:stderr,exit:1},
+   steps:[{cwd:'project',command:'git push origin :topic'}]}]}
+ await fs.writeFile(path.join(cache,'cleanup-tasks.json'),JSON.stringify([task]))
+ const prior=(await createTasks(cache,()=>{})).get('example')
+ assert.equal(prior.items[0].failure.code,'local-pre-push')
+ const {failureLog}=require('./cleanup.cjs')
+ const log=failureLog(prior,0)
+ assert.match(log,/git push origin :topic/)
+ assert.match(log,/TS7006/)
+ assert.doesNotMatch(log,/secret-value|git.invalid|user:pass/)
+ assert.throws(()=>failureLog(prior,2))
+})
+
+test('local pre-push typecheck stops deletion before either ref changes',async t=>{
+  const {root,repo,git}=await fixture(t)
+  git('branch','topic')
+  git('push','origin','topic')
+  const hooks=path.join(root,'hooks')
+  await fs.mkdir(hooks)
+  await fs.writeFile(path.join(hooks,'pre-push'),[
+    '#!/bin/sh','echo "error TS2305: missing export" >&2',
+    'echo "husky - pre-push script failed (code 2)" >&2','exit 2',''
+  ].join('\n'),{mode:0o755})
+  git('config','core.hooksPath',hooks)
+  const {candidates}=await scanCleanup(repo,'main')
+  const tasks=await createTasks(root,()=>{})
+  const result=await tasks.run({path:repo,branch:'main'},candidates,true)
+  const item=tasks.get(result.id).items[0]
+  assert.equal(item.failure.code,'local-pre-push',item.failure.output)
+  assert.match(item.failure.hint,/TS2305/)
+  assert.equal(git('rev-parse','topic'),git('rev-parse','main'))
+  assert.match(git('ls-remote','origin','refs/heads/topic'),/topic/)
+})

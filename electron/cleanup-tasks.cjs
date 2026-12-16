@@ -18,6 +18,12 @@ async function createTasks(cache, publish, remove=removeCandidate) {
   try {
     tasks=JSON.parse(await fs.readFile(file,'utf8'))
     if (!Array.isArray(tasks)) throw Error('invalid journal')
+    for (const task of tasks) for(const item of task.items){
+      if(item.failure?.code==='unknown' && item.failure.output){
+        const next=diagnostic({message:item.failure.output,code:item.failure.exit})
+        if(next.code==='local-pre-push')item.failure=next
+      }
+    }
     for (const task of tasks) if (!task.ended) {
       task.interrupted=true
       task.ended=Date.now()
@@ -41,7 +47,7 @@ async function createTasks(cache, publish, remove=removeCandidate) {
     return writes
   }
   async function run(repo, candidates, remote) {
-    const task={id:randomUUID(),repo:repo.path,remote,started:Date.now(),
+    const task={id:randomUUID(),repo:repo.path,remote:Array.isArray(remote)?remote.length>0:remote,started:Date.now(),
       items:candidates.map(c=>({name:c.name,worktree:c.local?.worktree,status:'waiting',steps:[]}))}
     tasks.unshift(task)
     tasks=tasks.filter((t,i)=>i<20 || !t.ended)
