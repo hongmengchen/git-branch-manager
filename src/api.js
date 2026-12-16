@@ -2,7 +2,7 @@ export const api = {
   initial: () => window.desk.invoke('initial'), choose: () => window.desk.invoke('choose'), inspect: path => window.desk.invoke('inspect', path),
   branches: (path, base, force) => window.desk.invoke('branches', path, base, force), openBranch: (path, remote, name) => window.desk.invoke('open-branch', path, remote, name),
   onBranchIndex: callback => window.desk.on('branch-index', callback),
-  cleanupToggle: (path, enabled) => window.desk.invoke('cleanup-toggle', path, enabled), cleanupRefresh: path => window.desk.invoke('cleanup-refresh', path), cleanupConfirm: (path, ids, scanId, remote) => window.desk.invoke('cleanup-confirm', path, ids, scanId, remote),
+  cleanupToggle: (path, enabled) => window.desk.invoke('cleanup-toggle', path, enabled), cleanupRefresh: (path, ...remote) => window.desk.invoke('cleanup-refresh', path, ...remote), cleanupConfirm: (path, ids, scanId, remote) => window.desk.invoke('cleanup-confirm', path, ids, scanId, remote),
   tasks: id => window.desk.invoke('cleanup-log', id),
   onProgress: callback => window.desk.on('cleanup-progress', callback),
   configure: config => window.desk.invoke('configure', config), remove: path => window.desk.invoke('remove', path), toggle: path => window.desk.invoke('toggle', path), sync: path => window.desk.invoke('sync', path),
