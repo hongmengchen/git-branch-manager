@@ -17,6 +17,7 @@ function screen(api,o){
  if(!input.isTTY||!output.isTTY||o.json)usage('tui requires an interactive terminal')
  return new Promise((resolve,reject)=>{
  let route=api.home,rows=[],cursor=0,stack=[],busy=false,message='',search=null,closed=false,detail='',scroll=0
+ let previous=[],timer
  const write=s=>output.write(s)
  function draw(){
  if(closed)return
@@ -25,22 +26,43 @@ function screen(api,o){
  const start=Math.max(0,cursor-h+1)
  let lines=rows.slice(start,start+h).map((r,i)=>i+start===cursor?'\x1b[7m› '+fit(r.label)+'\x1b[0m':'  '+fit(r.label))
  if(detail)lines=detail.split('\n').slice(scroll,scroll+h).map(fit)
- write('\x1b[H\x1b[2J\x1b[1;36m'+fit(api.title+'   /   '+route+'   '+(o.project||''))+'\x1b[0m\r\n'+fit(api.hints)+'\r\n\r\n'+(lines.join('\r\n')||'  —')+'\r\n\x1b[33m'+fit(search!==null?'/ '+search:message||'↑↓ 选择   Enter 查看   / 搜索   r 刷新   Esc 返回   q 退出')+'\x1b[0m')
+ const frame=['\x1b[1;36m'+fit(api.title+'   /   '+route+'   '+(o.project||''))+'\x1b[0m',fit(api.hints),'',
+   ...(lines.length?lines:['  —'])]
+ while(frame.length<output.rows-1)frame.push('')
+ frame.push('\x1b[33m'+fit(search!==null?'/ '+search:message||'↑↓ 选择   Enter 查看   / 搜索   r 刷新   Esc 返回   q 退出')+'\x1b[0m')
+ // Address only changed lines. Never blank the alternate screen between results.
+ let patch=''
+ for(let i=0;i<Math.min(frame.length,output.rows);i++){
+   if(frame[i]!==previous[i])patch+='\x1b['+(i+1)+';1H\x1b[2K'+frame[i]
  }
+ if(patch)write(patch)
+ previous=frame
+ }
+ function resize(){previous=[];draw()}
  async function load(next,opts={},push=true){
  if(busy)return
- if(push)stack.push({route,o,rows,cursor,detail,scroll})
- route=next;o={...o,...opts};busy=true;message='正在读取…';detail='';cursor=scroll=0;rows=[];draw()
+ const nextOptions={...o,...opts}
+ busy=true
+ let tick=0
+ const pulse=()=>{message='⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'[tick++%10]+' 正在读取…';draw()}
+ pulse()
+ timer=setInterval(pulse,120)
  try{
- const data=await api.query(route,o)
+ const data=await api.query(next,nextOptions)
  if(closed)return
- rows=api.rows(route,data,o)
- if(!rows) {rows=[];detail=JSON.stringify(data,null,2)}
+ const result=api.rows(next,data,nextOptions)
+ const text=result?'':JSON.stringify(data,null,2)
+ if(push)stack.push({route,o,rows,cursor,detail,scroll})
+ const selected=!push&&rows[cursor]?.label
+ route=next;o=nextOptions;rows=result||[];detail=text
+ const at=selected?rows.findIndex(row=>row.label===selected):-1
+ cursor=push?0:at>=0?at:Math.max(0,Math.min(cursor,rows.length-1))
+ scroll=push?0:Math.min(scroll,detail.split('\n').length-1)
  message=rows.length||detail?'':'暂无记录 · Esc 返回'
- }catch(e){message=e.message}finally{busy=false;draw()}
+ }catch(e){message='读取失败 · '+e.message}finally{clearInterval(timer);busy=false;draw()}
  }
  function close(code){
- closed=true;input.off('keypress',key);output.off('resize',draw);input.setRawMode(false);input.pause()
+ closed=true;clearInterval(timer);input.off('keypress',key);output.off('resize',resize);input.setRawMode(false);input.pause()
  write('\x1b[0m\x1b[?25h\x1b[?1049l')
  resolve(code)
  }
@@ -71,7 +93,7 @@ function screen(api,o){
  }else if(api.keys?.[str])return load(api.keys[str],{project:rows[cursor]?.project||o.project,search:undefined,page:'1'})
  draw()
  }
- readline.emitKeypressEvents(input);input.setRawMode(true);input.resume();input.on('keypress',key);output.on('resize',draw)
+ readline.emitKeypressEvents(input);input.setRawMode(true);input.resume();input.on('keypress',key);output.on('resize',resize)
  write('\x1b[?1049h\x1b[?25l');load(route,{},false)
  })
 }
