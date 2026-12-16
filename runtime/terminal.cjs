@@ -68,7 +68,7 @@ function screen(api,o){
  const item=rows[cursor]
  if(item.next)return load(item.next,item.opts)
  stack.push({route,o,rows,cursor,detail,scroll});detail=JSON.stringify(item.value,null,2);scroll=0
- }else if(api.keys?.[str])return load(api.keys[str],{project:rows[cursor]?.project||o.project})
+ }else if(api.keys?.[str])return load(api.keys[str],{project:rows[cursor]?.project||o.project,search:undefined,page:'1'})
  draw()
  }
  readline.emitKeypressEvents(input);input.setRawMode(true);input.resume();input.on('keypress',key);output.on('resize',draw)

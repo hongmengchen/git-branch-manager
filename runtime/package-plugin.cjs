@@ -11,7 +11,11 @@ async function build(){
   for(const file of ['plugin.json','cli.cjs',id+'.cmd','runtime/terminal.cjs','runtime/service.cjs','runtime/worker.cjs','dist','electron','assets/icon.png']){
     fs.cpSync(file,path.join(root,file),{recursive:true,filter:file=>!file.endsWith('.test.cjs')})
   }
-  if(id==='git-branch-manager') fs.copyFileSync('sync.ps1',path.join(root,'sync.ps1'))
+  if(id==='git-branch-manager'){
+    fs.copyFileSync('sync.ps1',path.join(root,'sync.ps1'))
+    const skill='skills/git-branch-review/SKILL.md'
+    fs.cpSync(skill,path.join(root,skill))
+  }
   if(id==='harness-sessions'){
     const sdk=path.join(root,'electron/sdk.mjs')
     await require('esbuild').build({

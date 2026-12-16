@@ -1,80 +1,214 @@
 const { execFile } = require('node:child_process')
-const { promisify } = require('node:util')
+const { promisify, stripVTControlCharacters } = require('node:util')
+const { createHash } = require('node:crypto')
 const exec = promisify(execFile)
-async function git(repo, args) {
-  return (await exec('git', ['-C', repo, ...args], { windowsHide: true, timeout: 60000, maxBuffer: 16 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'Never' } })).stdout
+const { projectKey } = require('../runtime/terminal.cjs')
+const worktreeArgs = ['worktree','list','--porcelain','-z']
+const statusArgs = ['status','--porcelain=v1','--untracked-files=all','--ignored=matching','--ignore-submodules=none']
+
+function redact(text) {
+  return stripVTControlCharacters(String(text))
+    .replace(/(?:https?|ssh|git|file):\/\/[^\s'"]+|(?:\S+@)?[\w.-]+:[\w./-]+\.git\b/gi, '[remote]')
+    .replace(/(?:authorization|private-token|password|passwd|access_token|token|secret|api[_-]?key)\s*[:=]\s*[^\r\n]+/gi, '[redacted]')
+    .replace(/\b(?:glpat-|github_pat_|gh[pousr]_)[\w-]+/gi, '[redacted]')
+    .replace(/[\x00-\x08\x0b-\x1f\x7f\u202a-\u202e]/g, ' ').trim()
 }
-async function merged(repo, base, oid) {
-  try { await git(repo, ['merge-base', '--is-ancestor', oid, base]); return true } catch (e) { if (e.code === 1) return false; throw e }
+
+function diagnostic(err) {
+  // --porcelain puts per-ref push failures on stdout. stderr may contain only the generic footer.
+  const text = [err.stdout, err.stderr].filter(Boolean).join('\n') || err.message
+  const output = redact(text).slice(-4096)
+  const cases = [
+    [/protected branch|protected ref|not allowed to delete.*protected/i, 'protected', '远端保护规则拒绝删除。请核对分支保护设置。'],
+    [/stale info|cannot lock ref|expected [a-f0-9]{7,}|状态已变化/i, 'changed', '引用或工作区已变化，请重新扫描并审查。'],
+    [/remote ref does not exist|couldn't find remote ref/i, 'missing', '远端分支已不存在，请刷新候选。'],
+    [/permission denied|access denied|not allowed|authentication failed|403\b/i, 'permission', '请核对认证状态和远端删除权限。'],
+    [/hook declined|hook rejected|prohibited by/i, 'hook', '远端钩子拒绝了操作，请查看服务端提示。'],
+    [/denying ref deletion|deletion prohibited/i, 'policy', '远端禁止删除引用。'],
+    [/not fully merged|not yet merged/i, 'local-merge', '本地 Git 尚未确认合并，请核对当前分支及上游。'],
+    [/timed out|could not resolve|connection reset|unable to access|network is unreachable/i, 'network', '连接异常，请核对网络后重新扫描。'],
+    [/remote rejected/i, 'rejected', '远端拒绝了操作，请查看逐引用结果。']
+  ]
+  const [,code,hint] = err.killed ? [null,'timeout','Git 命令超时，请重新扫描确认实际状态。'] :
+    cases.find(([pattern]) => pattern.test(output)) || [null,'unknown','Git 未说明具体原因，请核对命令输出及服务端日志。']
+  return { code, hint, output, exit: err.code ?? err.signal ?? null }
 }
-async function scanCleanup(repo, protectedBranch) {
-  const remotes = (await git(repo, ['remote'])).trim().split(/\r?\n/).filter(Boolean)
-  if (!remotes.includes('origin')) throw new Error('需要 origin 远程仓库才能识别默认分支。')
-  const states = []
-  for (const remote of remotes) {
-    const urls = (await git(repo, ['remote', 'get-url', '--all', remote])).trim().split(/\r?\n/)
-    const pushUrls = (await git(repo, ['remote', 'get-url', '--push', '--all', remote])).trim().split(/\r?\n/)
-    if (urls.length !== 1 || pushUrls.length !== 1 || urls[0] !== pushUrls[0]) throw new Error(`远程 ${remote} 的读取和推送地址不同，无法安全检查。`)
-    const lines = (await git(repo, ['ls-remote', '--symref', remote, 'HEAD', 'refs/heads/*'])).trim().split(/\r?\n/)
-    const head = lines.find(line => /^ref: refs\/heads\/.+\tHEAD$/.test(line))
-    if (!head) throw new Error(`无法确认远程 ${remote} 的默认分支。`)
-    const defaultBranch = head.slice('ref: refs/heads/'.length, -'\tHEAD'.length)
-    const refs = lines.map(line => line.match(/^([0-9a-f]{40,64})\trefs\/heads\/(.+)$/)).filter(Boolean).map(m => ({ oid: m[1], name: m[2] }))
-    states.push({ remote, defaultBranch, refs })
-  }
-  const origin = states.find(state => state.remote === 'origin')
-  const base = origin.refs.find(ref => ref.name === origin.defaultBranch)
-  if (!base) throw new Error('无法读取 origin 默认分支。')
-  try { await git(repo, ['cat-file', '-e', `${base.oid}^{commit}`]) } catch { throw new Error('默认分支的最新提交尚未获取，请先同步或运行 git fetch。') }
-  const protectedNames = new Set([protectedBranch, ...states.map(s => s.defaultBranch)])
-  const raw = await git(repo, ['worktree', 'list', '--porcelain', '-z'])
-  const worktrees = raw.split('\0\0').filter(Boolean).map(block => Object.fromEntries(block.split('\0').filter(Boolean).map(line => { const i = line.indexOf(' '); return i < 0 ? [line, true] : [line.slice(0, i), line.slice(i + 1)] })))
-  const local = (await git(repo, ['for-each-ref', '--format=%(refname)%00%(objectname)', 'refs/heads/'])).trim().split(/\r?\n/).filter(Boolean)
-  const groups = new Map()
-  const add = (name, item) => {
-    if (!groups.has(name)) groups.set(name, { id: `branch:${name}`, name, base: base.oid, local: null, remotes: [], blocked: false })
-    const group = groups.get(name)
-    if (item.local) group.local = item.local
-    if (item.remote) group.remotes.push(item.remote)
-    if (item.blocked) group.blocked = true
-  }
-  async function comparison(oid) {
-    const [ahead, behind] = (await git(repo, ['rev-list', '--left-right', '--count', `${oid}...${base.oid}`])).trim().split(/\s+/).map(Number)
-    return { ahead, behind }
-  }
-  for (const line of local) {
-    const [ref, oid] = line.split('\0'), name = ref.slice('refs/heads/'.length)
-    if (protectedNames.has(name)) continue
-    const wt = worktrees.find(w => w.branch === ref)
-    if (wt && (wt === worktrees[0] || wt.locked || wt.prunable)) { add(name, { blocked: true }); continue }
-    if (wt && (await git(wt.worktree, ['status', '--porcelain=v1', '--untracked-files=all', '--ignored=matching', '--ignore-submodules=none'])).trim()) { add(name, { blocked: true }); continue }
-    if (await merged(repo, base.oid, oid)) add(name, { local: { oid, worktree: wt?.worktree || '', ...await comparison(oid) } })
-    else add(name, { blocked: true })
-  }
-  for (const state of states) for (const ref of state.refs) {
-    if (protectedNames.has(ref.name)) continue
-    try {
-      if (await merged(repo, base.oid, ref.oid)) add(ref.name, { remote: { remote: state.remote, oid: ref.oid, ...await comparison(ref.oid) } })
-      else add(ref.name, { blocked: true })
-    } catch { add(ref.name, { blocked: true }) }
-  }
-  return { base: `origin/${origin.defaultBranch}`, candidates: [...groups.values()].filter(group => !group.blocked).map(({ blocked, ...group }) => group) }
+
+function command(repo, args) {
+  return ['git','-C',repo,...args].map(s => /^[\w./:=@+-]+$/.test(s) ? s : "'"+s.replaceAll("'","''")+"'").join(' ')
 }
-async function removeCandidate(repo, protectedBranch, candidate) {
-  const current = (await scanCleanup(repo, protectedBranch)).candidates.find(item => item.id === candidate.id)
-  if (!current || JSON.stringify(current) !== JSON.stringify({ id: candidate.id, name: candidate.name, base: candidate.base, local: candidate.local, remotes: candidate.remotes })) throw new Error('分支、基准或工作区状态已变化，请重新审查。')
-  const completed = []
+
+async function git(repo, args, report, label) {
+  const step = { label, cwd: repo, command: command(repo,args), started: Date.now() }
+  report?.(step)
   try {
-    for (const remote of current.remotes) {
-      const ref = `refs/heads/${current.name}`
-      await git(repo, ['push', `--force-with-lease=${ref}:${remote.oid}`, '--', remote.remote, `:${ref}`])
-      completed.push(`远程 ${remote.remote}/${current.name}`)
-    }
-    if (current.local?.worktree) { await git(repo, ['worktree', 'remove', '--', current.local.worktree]); completed.push('worktree') }
-    if (current.local) { await git(repo, ['branch', '-d', '--', current.name]); completed.push(`本地 ${current.name}`) }
+    const result = await exec('git', ['-C', repo, ...args], {
+      windowsHide:true, timeout:60000, maxBuffer:16*1024*1024,
+      env:{...process.env,GIT_OPTIONAL_LOCKS:'0',GIT_NO_LAZY_FETCH:'1',GIT_TERMINAL_PROMPT:'0',GCM_INTERACTIVE:'Never'}
+    })
+    report?.({...step, ended:Date.now(), exit:0})
+    return result.stdout
   } catch (error) {
-    if (completed.length) throw new Error(`已删除 ${completed.join('、')}；后续清理失败：${(error.stderr || error.message).trim()}`)
+    error.failure = diagnostic(error)
+    report?.({...step, ended:Date.now(), ...error.failure})
     throw error
   }
 }
-module.exports = { scanCleanup, removeCandidate }
+
+function parseWorktrees(raw) {
+  return raw.split('\0\0').filter(Boolean).map(block => Object.fromEntries(block.split('\0').filter(Boolean).map(line => {
+    const i = line.indexOf(' ')
+    return i < 0 ? [line, true] : [line.slice(0,i),line.slice(i+1)]
+  })))
+}
+
+async function scanCleanup(repo, protectedBranch, { only, report } = {}) {
+  const run = (args, label = '复核分支', cwd = repo) => git(cwd,args,report,label)
+  const remotes = (await run(['remote'])).trim().split(/\r?\n/).filter(Boolean)
+  if (!remotes.includes('origin')) throw Error('需要 origin 远程仓库才能识别默认分支。')
+  const states = []
+  for (const remote of remotes) {
+    if (remote.startsWith('-')) throw Error('远程名称无效。')
+    const urls = (await run(['remote','get-url','--all',remote])).trim().split(/\r?\n/)
+    const push = (await run(['remote','get-url','--push','--all',remote])).trim().split(/\r?\n/)
+    if (urls.length !== 1 || push.length !== 1 || urls[0] !== push[0]) throw Error('读取和推送地址不一致，无法安全检查。')
+    const lines = (await run(['ls-remote','--symref',remote,'HEAD','refs/heads/*'],'核对远端 ' + remote)).trim().split(/\r?\n/)
+    const head = lines.find(line => /^ref: refs\/heads\/.+\tHEAD$/.test(line))
+    if (!head) throw Error('无法确认远程 ' + remote + ' 的默认分支。')
+    const defaultBranch = head.slice('ref: refs/heads/'.length,-5)
+    const refs = lines.map(line=>line.match(/^([0-9a-f]{40,64})\trefs\/heads\/(.+)$/)).filter(Boolean)
+      .map(m=>({oid:m[1],name:m[2]}))
+    states.push({ remote, defaultBranch, refs, names:new Set(refs.map(r=>`refs/heads/${r.name}`)), fingerprint:createHash('sha256').update(urls[0]).digest('hex') })
+  }
+  const origin = states.find(s=>s.remote==='origin')
+  const base = origin.refs.find(ref=>ref.name===origin.defaultBranch)
+  if (!base) throw Error('无法读取 origin 默认分支。')
+  try { await run(['cat-file','-e',base.oid+'^{commit}']) }
+  catch { throw Error('默认分支的最新提交尚未获取，请先同步或运行 git fetch。') }
+  const activeRoot = projectKey((await run(['rev-parse','--show-toplevel'])).trim())
+  const protectedNames = new Set([protectedBranch,...states.map(s=>s.defaultBranch)])
+  const worktrees = parseWorktrees(await run(worktreeArgs,'核对工作树'))
+  const fields = '%(refname)%00%(objectname)%00%(committerdate:unix)%00%(tree)%00%(upstream:remotename)%00%(upstream:remoteref)'
+  const lines = await run(['for-each-ref','--format='+fields,'refs/heads/','refs/remotes/'])
+  const meta = new Map(), groups = new Map()
+  function group(name) {
+    if (!groups.has(name)) groups.set(name,{id:'branch:'+name,name,base:base.oid,local:null,remotes:[]})
+    return groups.get(name)
+  }
+  for (const line of lines.split(/\r?\n/).filter(Boolean)) {
+    const [ref,oid,stamp,tree,remote,upstream] = line.split('\0')
+    meta.set(oid,{stamp:Number(stamp)*1000,tree})
+    if (!ref.startsWith('refs/heads/')) continue
+    const item=group(ref.slice(11))
+    const wt=worktrees.find(w=>w.branch===ref)
+    item.local={oid,worktree:wt?.worktree||''}
+    const source=states.find(s=>s.remote===remote)
+    item.gone=!!source && upstream?.startsWith('refs/heads/') && !source.names.has(upstream)
+  }
+  for (const state of states) for (const ref of state.refs) {
+    group(ref.name).remotes.push({remote:state.remote,oid:ref.oid, fingerprint:state.fingerprint})
+  }
+  const items=[...groups.values()]
+  for (const wt of worktrees) if (wt.detached && wt.HEAD && wt!==worktrees[0]) {
+    items.push({id:'worktree:'+wt.worktree,name:'分离工作树 · '+wt.HEAD.slice(0,9),base:base.oid,detached:true,
+      local:{oid:wt.HEAD,worktree:wt.worktree},remotes:[]})
+  }
+  // Reuse one comparison per distinct tip. Bound concurrent Git processes on Windows.
+  // Single-item revalidation stays sequential so each journal entry has a start and a finish.
+  const pending=new Map()
+  function comparison(oid) {
+    if (!pending.has(oid)) pending.set(oid,compare(oid))
+    return pending.get(oid)
+  }
+  async function compare(oid) {
+    const text=await run(['rev-list','--left-right','--count',oid+'...'+base.oid],'核对合并状态')
+    const [ahead,behind]=text.trim().split(/\s+/).map(Number)
+    if (![ahead,behind].every(Number.isSafeInteger)) throw Error('无法确认提交数')
+    return {ahead,behind}
+  }
+  const candidates=[], review=[], blocked=[]
+  const trees=only ? null : new Set((await run(['log','-256','--first-parent','--format=%T',base.oid])).trim().split(/\r?\n/))
+  let next=0
+  async function worker() {
+    while(next<items.length) await classify(items[next++])
+  }
+  async function classify(item) {
+    if (only && item.id!==only) return
+    const refs=[item.local,...item.remotes].filter(Boolean)
+    const dates=refs.map(r=>meta.get(r.oid)?.stamp)
+    const age=dates.every(Boolean)?Math.max(0,Math.floor((Date.now()-Math.max(...dates))/86400000)):null
+    const wt=item.local?.worktree && worktrees.find(w=>w.worktree===item.local.worktree)
+    const reject=(reason,manual=false)=> (manual?review:blocked).push({id:item.id,name:item.name,worktree:item.local?.worktree||'',age,reason})
+    if (protectedNames.has(item.name)) { reject('默认或同步目标分支'); return }
+    if (wt && (wt===worktrees[0] || projectKey(wt.worktree)===activeRoot || wt.locked || wt.prunable || wt.HEAD!==item.local.oid)) { reject('主工作树、当前工作树、锁定或状态异常'); return }
+    if (worktrees.filter(w=>w.branch==='refs/heads/'+item.name).length>(item.local?1:0)) { reject('多个工作树正在使用'); return }
+    if (wt) {
+      try {
+        const status=await run(statusArgs,'检查工作树内容',wt.worktree)
+        if (status.trim()) { reject('工作树含修改、未跟踪或忽略文件');return }
+      } catch { reject('无法确认工作树状态');return }
+    }
+    try {
+      for(const ref of refs) Object.assign(ref,await comparison(ref.oid))
+    } catch { reject('提交不可用，请先获取最新引用');return }
+    if (refs.some(r=>r.ahead!==0)) {
+      if (trees && refs.every(r=>!r.ahead || trees.has(meta.get(r.oid)?.tree))) reject('与主线近期快照一致，可能已压缩合并',true)
+      else if (age>=30) reject('超过 30 天未提交，仍有独有提交',true)
+      else reject('存在尚未合并的提交')
+      return
+    }
+    const behind=Math.min(...refs.map(r=>r.behind))
+    const reasons=['已合并']
+    if(item.gone) reasons.push('上游已删除')
+    if(wt) reasons.push('工作树干净')
+    if(!item.remotes.length && !item.detached) reasons.push('仅本地')
+    if(age>=30) reasons.push('最近提交距今 '+age+' 天')
+    item.recommendation={age,behind,reasons,score:(item.gone?40:0)+(item.remotes.length?0:20)+(wt?10:0)+Math.min(15,Math.floor((age||0)/7))+Math.min(10,behind)}
+    candidates.push(item)
+  }
+  await Promise.all(Array.from({length:only || report ? 1 : 4},worker))
+  for (const rows of [review,blocked]) rows.sort((a,b)=>a.name.localeCompare(b.name))
+  candidates.sort((a,b)=>b.recommendation.score-a.recommendation.score||a.name.localeCompare(b.name))
+  return {base:'origin/'+origin.defaultBranch,candidates,review,blocked}
+}
+
+function identity({id,name,base,local,remotes,detached}) {
+  return JSON.stringify({id,name,base,local,remotes,detached})
+}
+
+async function removeCandidate(repo, protectedBranch, candidate, {report,remote=false}={}) {
+  const result=await scanCleanup(repo,protectedBranch,{only:candidate.id,report})
+  const current=result.candidates.find(item=>item.id===candidate.id)
+  if (!current || identity(current)!==identity(candidate)) throw Error('分支、基准或工作区状态已变化，请重新审查。')
+  if (!remote && !current.local) throw Error('没有可清理的本地引用。')
+  const completed=[]
+  async function execute(args,label) {
+    await git(repo,args,report,label)
+    completed.push(label)
+  }
+  try {
+    if (remote===true) for (const target of current.remotes) {
+      const ref='refs/heads/'+current.name
+      await execute(['push','--porcelain','--no-follow-tags','--force-with-lease='+ref+':'+target.oid,'--',target.remote,':'+ref],'删除远端 '+target.remote+'/'+current.name)
+    }
+    // Remote hooks may take a long time. Never rely on the pre-push worktree snapshot.
+    const local=current.local
+    if(local?.worktree) {
+      const trees=parseWorktrees(await git(repo,worktreeArgs,report,'复核工作树位置'))
+      const wt=trees.find(w=>w.worktree===local.worktree)
+      if(!wt || wt===trees[0] || wt.locked || wt.prunable || wt.HEAD!==local.oid ||
+        (current.detached ? !wt.detached : wt.branch!=='refs/heads/'+current.name) ||
+        (await git(local.worktree,statusArgs,report,'复核工作树内容')).trim()) throw Error('工作树状态已变化，请重新审查。')
+      await execute(['worktree','remove','--',local.worktree],'移除工作树 '+local.worktree)
+    }
+    if(local && !current.detached) {
+      const oid=await git(repo,['rev-parse','--verify','refs/heads/'+current.name],report,'复核本地引用')
+      if(oid.trim()!==local.oid) throw Error('本地分支状态已变化，请重新审查。')
+      await execute(['branch','-d','--',current.name],'删除本地 '+current.name)
+    }
+  } catch(err) {
+    err.completed=completed
+    throw err
+  }
+}
+module.exports={scanCleanup,removeCandidate,diagnostic,redact}

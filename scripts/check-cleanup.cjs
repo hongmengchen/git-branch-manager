@@ -1,0 +1,78 @@
+const {app,BrowserWindow,ipcMain,nativeTheme}=require('electron')
+const assert=require('node:assert/strict')
+const fs=require('node:fs'),path=require('node:path'),os=require('node:os')
+const {setTimeout:delay}=require('node:timers/promises')
+const profile=fs.mkdtempSync(path.join(os.tmpdir(),'branch-ui-'))
+app.setPath('userData',profile)
+app.disableHardwareAcceleration()
+const folder='C:\\demo\\design-system'
+const repo={path:folder,branch:'main',minutes:15,cleanupEnabled:true}
+const candidates=['fix/sidebar-spacing','feat/navigation','refactor/preview','release/2025'].map((name,i)=>({
+  name,id:'branch:'+name,local:i===3?null:{worktree:i===1?'C:\\demo\\worktrees\\navigation':''},remotes:i?[{remote:'origin'}]:[],
+  recommendation:{behind:36-i*7,reasons:i?['已合并',...(i===1?['工作树干净']:[])]:['已合并','上游已删除','仅本地']}
+}))
+const cleanup={base:'origin/main',candidates,scanId:'scan1',scannedAt:Date.now(),review:[{name:'squash',reason:'与主线近期快照一致'}],blocked:[{name:'main',reason:'默认分支'}]}
+const ref={type:'local',ref:'main',current:true,comparison:{ahead:0,behind:0}}
+const branches=['main',...candidates.map(c=>c.name)].map((name,i)=>({name,local:{...ref,ref:name,current:i===0},remotes:[]}))
+const current={name:candidates[1].name,label:'移除工作树',worktree:candidates[1].local.worktree,cwd:folder,command:'git -C "C:/demo/design-system" worktree remove -- "C:/demo/worktrees/navigation"',started:Date.now()}
+const task={id:'job',repo:folder,started:Date.now(),total:2,processed:1,done:1,failed:0,current}
+const items=[{name:candidates[0].name,status:'done',steps:[]},{name:current.name,status:'running',steps:[current]}]
+let confirmed
+ipcMain.handle('plugin',(event,method,...args)=>{
+ if(method==='changes')return []
+ if(method==='initial')return {config:{repos:[repo]},state:{jobs:{[folder]:{cleanup}},history:[],tasks:[]}}
+ if(method==='inspect')return {branches:['main']}
+ if(method==='branches')return {updatedAt:Date.now(),data:{base:'main',baseExists:true,baseOptions:['main'],branches}}
+ if(method==='cleanup-confirm'){
+   confirmed=args
+   event.sender.send('tool:cleanup-progress',{items:[task]})
+   return task.id
+ }
+ if(method==='cleanup-log')return {...task,items}
+ return null
+})
+app.whenReady().then(async()=>{
+ nativeTheme.themeSource='dark'
+ const win=new BrowserWindow({width:1200,height:760,show:false,webPreferences:{offscreen:true,backgroundThrottling:false,preload:path.resolve(__dirname,'../runtime/plugin-preload.cjs'),additionalArguments:['--desk-split=235']}})
+ const wc=win.webContents,js=code=>wc.executeJavaScript(code)
+ wc.on('console-message',e=>console.error(e.message))
+ const wait=async query=>{for(let i=0;i<100;i++){if(await js(query))return;await delay(50)}throw Error(query+' '+await js('document.body.innerText.slice(0,300)'))}
+ const find=selector=>'document.querySelector('+JSON.stringify(selector)+')'
+ async function click(selector){await wait(find(selector)+' && !'+find(selector)+'.disabled');await js(find(selector)+'.click()');await delay(65)}
+ async function preview(tag){
+  if(!process.env.BRANCH_PREVIEW)return
+  await delay(260)
+  fs.writeFileSync(process.env.BRANCH_PREVIEW.replace('.png',tag+'.png'),(await wc.capturePage()).resize({width:1000}).toPNG())
+ }
+ await win.loadFile(path.resolve(__dirname,'../bundled/git-branch-manager/dist/index.html'))
+ await click('.page-nav button:nth-child(2)')
+ await click('.cleanup-modes button:nth-child(2)')
+ await wait("document.body.innerText.includes('squash')")
+ await click('.cleanup-modes button:first-child')
+ await click('.candidate:nth-child(1) input')
+ await click('.candidate:nth-child(2) input')
+ await preview('-list')
+ await click('.cleanup-actions .primary')
+ await wait("document.body.innerText.includes('确认范围')")
+ await click('.cleanup-actions .primary')
+ assert.deepEqual(confirmed,[folder,candidates.slice(0,2).map(c=>c.id),'scan1',false])
+ await wait("document.querySelector('.task-now')?.innerText.includes('worktree remove')")
+ await preview('')
+ await click('.task-title button')
+ assert.equal(await js(find('.task-drawer')),null)
+ await click('.page-nav button:first-child')
+ await click('.task-dock')
+ await wait("document.querySelector('.task-meter')?.getAttribute('aria-valuenow')==='1'")
+ nativeTheme.themeSource='light'
+ win.setSize(850,590)
+ Object.assign(task,{ended:Date.now(),failed:1,processed:2,current:null})
+ Object.assign(items[1],{status:'failed',completed:['已完成的步骤'],failure:{hint:'工作区已变化',output:'error: '+ 'x'.repeat(200)}})
+ wc.send('tool:cleanup-progress',{items:[task]})
+ await wait("document.querySelector('.task-error')?.innerText.includes('已完成的步骤')")
+ assert(await js("document.querySelector('.task-main').scrollWidth<=document.querySelector('.task-main').clientWidth"))
+ await js("window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))")
+ await wait("!document.querySelector('.task-drawer')")
+ win.destroy()
+ console.log('Cleanup review, scope, background, progress, failure, overflow and Escape OK')
+ app.exit(0)
+}).catch(e=>{console.error(e);app.exit(1)})

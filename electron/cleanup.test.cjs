@@ -40,7 +40,7 @@ test('only merged, unchanged refs and clean worktrees are eligible; rechecks pre
   await assert.rejects(removeCandidate(repo, 'main', dirty), /变化/)
   assert.equal(await fs.readFile(path.join(worktree, 'new-file'), 'utf8'), 'keep')
   await fs.unlink(path.join(worktree, 'new-file'))
-  await removeCandidate(repo, 'main', { ...dirty, status: '删除中' })
+  await removeCandidate(repo, 'main', { ...dirty, status: '删除中' }, {remote:true})
   assert.equal(await fs.stat(worktree).then(() => true, () => false), false)
   assert.throws(() => git('rev-parse', '--verify', 'refs/heads/dirty'))
   assert.equal(git('ls-remote', 'origin', 'refs/heads/dirty'), '')
