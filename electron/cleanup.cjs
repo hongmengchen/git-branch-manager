@@ -187,7 +187,9 @@ async function removeCandidate(repo, protectedBranch, candidate, {report,remote=
     completed.push(label)
   }
   try {
-    if (remote===true) for (const target of current.remotes) {
+    const selected=Array.isArray(remote)?remote:[]
+    if(selected.some(name=>!current.remotes.some(r=>r.remote===name)))throw Error('远端已经变化。')
+    for (const target of current.remotes.filter(r=>remote===true || selected.includes(r.remote))) {
       const ref='refs/heads/'+current.name
       await execute(['push','--porcelain','--no-follow-tags','--force-with-lease='+ref+':'+target.oid,'--',target.remote,':'+ref],'删除远端 '+target.remote+'/'+current.name)
     }
@@ -211,4 +213,4 @@ async function removeCandidate(repo, protectedBranch, candidate, {report,remote=
     throw err
   }
 }
-module.exports={scanCleanup,removeCandidate,diagnostic,redact}
+module.exports={scanCleanup,removeCandidate,diagnostic,redact,parseWorktrees,identity}

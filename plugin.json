@@ -1,7 +1,7 @@
 {
   "id": "git-branch-manager",
   "name": "Git Branch Manager",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "分支、同步和工作区变更",
   "engines": {
     "harnessDesk": "^1.0.0"
@@ -37,7 +37,10 @@
     "sync",
     "terminal-query",
     "terminal-sync",
-    "terminal-add"
+    "terminal-add",
+    "git.cleanup.preview",
+    "git.cleanup.execute",
+    "git.cleanup.roots"
   ],
   "contributes": {
     "label": "分支",
@@ -52,7 +55,8 @@
       "help"
     ],
     "provides": "git",
-    "links": []
+    "links": [],
+    "linkedCleanup": 1
   },
   "entries": {
     "gui": "dist/index.html",

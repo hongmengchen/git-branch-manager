@@ -11,7 +11,7 @@ const { assertNoLegacySync } = require('./legacy-sync.cjs')
 const { listBranches } = require('./branches.cjs')
 const { createBranchIndex } = require('./branch-index.cjs')
 const { branchUrl } = require('./branch-url.cjs')
-const { scanCleanup, diagnostic } = require('./cleanup.cjs')
+const { scanCleanup, diagnostic, parseWorktrees, identity } = require('./cleanup.cjs')
 const { createTasks } = require('./cleanup-tasks.cjs')
 const { randomUUID } = require('node:crypto')
 
@@ -146,6 +146,82 @@ exports.start = async ({ handle, emit, dir, cache, legacy }) => {
     const task=tasks.get(id)
     if (!task) throw Error('找不到这条任务记录。')
     return task
+  })
+  async function roots(folder) {
+    if(typeof folder!=='string'||!path.isAbsolute(folder)) throw Error('无效的工作目录')
+    const common=projectKey(await git(folder,['rev-parse','--path-format=absolute','--git-common-dir']))
+    const trees=parseWorktrees(await git(folder,['worktree','list','--porcelain','-z']))
+    const main=trees[0]?.worktree
+    if(!main||trees[0].bare||projectKey(await git(main,['rev-parse','--path-format=absolute','--git-common-dir']))!==common)throw Error('无法核对主仓库')
+    const known=config.repos.filter(r=>trees.some(t=>projectKey(t.worktree)===projectKey(r.path)))
+    return {common,main,trees,known}
+  }
+  handle('git.cleanup.roots',(_,folder)=>roots(getRepo(folder).path))
+  async function preview(folder,id) {
+    const {common,main,trees,known}=await roots(folder)
+    const repo=known.find(r=>projectKey(r.path)===projectKey(main))||{path:main,branch:''}
+    const wt=projectKey(await git(folder,['rev-parse','--show-toplevel']))
+    const tree=trees.find(t=>projectKey(t.worktree)===wt)
+    if(!id && tree) id=tree.detached?'worktree:'+tree.worktree:'branch:'+tree.branch?.slice(11)
+    if(typeof id!=='string'||!id)throw Error('无法核实引用')
+    const result=await scanCleanup(main,repo.branch,{only:id})
+    const candidate=result.candidates.find(c=>c.id===id)
+    const reason=[...result.blocked,...result.review].find(c=>c.id===id)?.reason
+    if(!candidate)throw Error(reason || '未找到可清理的分支或工作树')
+    if(known.some(r=>r.branch===candidate.name || (candidate.local?.worktree && projectKey(r.path)===projectKey(candidate.local.worktree))))throw Error('受关注的工作树或同步目标不可移除')
+    return {common,main,trees,known,repo,candidate}
+  }
+  const plans=new Map()
+  handle('git.cleanup.preview',async(_,folder,id)=>{
+    const p=await preview(folder,id)
+    const token=randomUUID()
+    if(plans.size>=16)plans.delete(plans.keys().next().value)
+    plans.set(token,{...p,expires:Date.now()+600000})
+    return {...p,token}
+  })
+  handle('git.cleanup.execute',async(native,token,remotes)=>{
+    const p=plans.get(token)
+    plans.delete(token)
+    if(!p || Date.now()>p.expires || !Array.isArray(remotes) || new Set(remotes).size!==remotes.length ||
+      remotes.some(name=>!p.candidate.remotes.some(r=>r.remote===name)) || (!p.candidate.local&&!remotes.length))throw Error('范围已变化，请重新审查')
+    const {candidate:c,repo}=p
+    const locks=[...new Set([repo,...p.known].map(getJob))]
+    if(locks.some(job=>job.busy||job.pending))throw Error('正在同步或检查，请稍后重试')
+    for(const job of locks)job.busy=true
+    notify()
+    try {
+      const confirm=async(message,items)=>{
+        const answer=await native('confirm',{type:'warning',title:'关联清理',message,
+          detail:[repo.path,...items].filter(Boolean).join('\n'),buttons:['取消','确认清理'],defaultId:0,cancelId:0,noLink:true})
+        if(answer?.response!==1)throw Error('已取消，本次未删除 Git 资源')
+      }
+      await confirm('确认清理以下 Git 资源？移除目录后不保证可恢复。',[c.name,c.local?.worktree,c.local?.oid,...remotes.map(r=>r+'/'+c.name)])
+      if(remotes.length)await confirm('单独确认删除以下远端分支',remotes.map(r=>r+'/'+c.name))
+      const recheck=async()=>{
+        const next=await preview(p.main,c.id)
+        if(next.common!==p.common||identity(next.candidate)!==identity(c))throw Error('分支或工作树已变化，请重新审查')
+      }
+      await recheck()
+      // Host verifies all participants and uses the official archive API while sync is locked.
+      if(await native('linked-archive',token)!==true)throw Error('会话复核失败')
+      const current=await roots(p.main)
+      if(current.common!==p.common)throw Error('仓库位置已改变')
+      if(c.local?.worktree && !current.trees.some(t=>t.worktree===c.local.worktree)){
+        if(require('node:fs').existsSync(c.local.worktree))throw Error('目录仍存在，请手动核对')
+        if(c.detached)return {removedByAgent:true}
+        c.local.worktree=''
+      }
+      await recheck()
+      if(await native('linked-check',token)!==true)throw Error('关联会话发生变化')
+      const result=await tasks.run(repo,[c],remotes)
+      if(result.failed)throw Error('Git 清理失败，请查看分支任务日志 · '+result.id)
+      return result
+    }finally{
+      for(const job of locks)job.busy=false
+      if(!config.repos.includes(repo))jobs.delete(repo.path)
+      notify()
+      for(const r of p.known){branchIndex.refreshKnown(r);refreshCleanup(r)}
+    }
   })
   handle('cleanup-review', async (_, folder) => {
     const info=await inspect(path.resolve(folder))
