@@ -37,6 +37,7 @@ const inventory=path.join(dir,'plugins.json')
 const {activate}=require('./lifetime.cjs')
 let scheduledId,installing=false
 let win,tray,quitting=false,settings,installed,active,legacyMode,gitState={},working=''
+let availableVersion=''
 let update='idle',updateText='',catalog=[],builtins=[]
 const live=new Map(),errors=new Map()
 const pinned=new Set(['plugins','settings','discover'])
@@ -68,7 +69,7 @@ function iconFor(id,current){
   return artwork.get(key)
 }
 function snapshot(){
-  return {desk,name:pkg.productName,version:pkg.version,settings,active,working,update,updateText,
+  return {desk,name:pkg.productName,version:pkg.version,settings,active,working,update,updateText,appNotes,availableVersion,
     running:jobs().filter(x=>x.running).length,
     tools:catalog.map(item=>{
       const current=installed[item.id]
@@ -258,11 +259,31 @@ async function installUpdate(restart=true){
     throw error
   }finally{installing=false}
 }
+const appRepo='git-branch-manager'
+let appNotes=''
+async function getNotes(info){
+  const fallback=typeof info.releaseNotes==='string'?info.releaseNotes:''
+  appNotes=fallback.replace(/<\/(p|li|h\d)>/gi,'\n').replace(/<[^>]*>/g,'').trim().slice(0,6000)
+  try{
+    const tag='v'+info.version
+    const res=await fetch('https://api.github.com/repos/hongmengchen/'+appRepo+'/releases/tags/'+encodeURIComponent(tag),{signal:AbortSignal.timeout(8000)})
+    if(!res.ok)return
+    const release=await res.json()
+    if(release.tag_name===tag && info.version===availableVersion && release.body){
+      appNotes=release.body.trim().slice(0,6000)
+      notify()
+    }
+  }catch{} // Keep the updater's feed summary when the API is offline.
+}
 function initUpdates(){
   autoUpdater.autoDownload=settings.updates.autoDownload
   autoUpdater.autoInstallOnAppQuit=false
-  autoUpdater.on('checking-for-update',()=>setUpdate('checking','正在检查更新…'))
-  autoUpdater.on('update-available',info=>setUpdate(autoUpdater.autoDownload?'downloading':'available','新版本 '+info.version))
+  autoUpdater.on('checking-for-update',()=>{availableVersion='';setUpdate('checking','正在检查更新…')})
+  autoUpdater.on('update-available',info=>{
+    availableVersion=info.version
+    getNotes(info)
+    setUpdate(autoUpdater.autoDownload?'downloading':'available','新版本 '+info.version)
+  })
   autoUpdater.on('update-not-available',()=>setUpdate('latest','已是最新版本'))
   autoUpdater.on('download-progress',info=>setUpdate('downloading','正在下载 '+Math.floor(info.percent)+'%'))
   autoUpdater.on('update-downloaded',()=>setUpdate('ready','更新已就绪'))
@@ -288,6 +309,11 @@ function initUpdates(){
 }
 async function host(action,id,value){
   if(action==='state')return snapshot()
+  if(action==='release'){
+    const target=id===appRepo?availableVersion:null
+    if(!target||value!==target)throw Error('版本已变化，请重新检查')
+    return shell.openExternal('https://github.com/hongmengchen/'+id+'/releases/tag/v'+encodeURIComponent(target))
+  }
   if(working||installing||quitting)throw Error('请等待当前操作完成')
   if(action==='update'){
     if(!app.isPackaged)throw Error('安装版支持应用内更新')
