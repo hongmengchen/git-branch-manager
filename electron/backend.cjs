@@ -1,4 +1,5 @@
 const path = require('node:path')
+const { projectKey } = require('../runtime/terminal.cjs')
 const { execFile } = require('node:child_process')
 const { mkdirSync } = require('node:fs')
 const { promisify } = require('node:util')
@@ -10,7 +11,9 @@ const { assertNoLegacySync } = require('./legacy-sync.cjs')
 const { listBranches } = require('./branches.cjs')
 const { createBranchIndex } = require('./branch-index.cjs')
 const { branchUrl } = require('./branch-url.cjs')
-const { scanCleanup, removeCandidate } = require('./cleanup.cjs')
+const { scanCleanup, diagnostic } = require('./cleanup.cjs')
+const { createTasks } = require('./cleanup-tasks.cjs')
+const { randomUUID } = require('node:crypto')
 
 const exec = promisify(execFile)
 const jobs = new Map()
@@ -117,11 +120,11 @@ exports.start = async ({ handle, emit, dir, cache, legacy }) => {
   })
   async function refreshCleanup(repo) {
     const job = getJob(repo)
-    if (!repo.cleanupEnabled || job.busy) return
+    if (job.busy || job.pending) return
     job.busy = true
     job.cleanup = { ...job.cleanup, scanning: true, error: '' }; notify()
-    try { const result = await scanCleanup(repo.path, repo.branch); job.cleanup = { ...job.cleanup, ...result, scannedAt: Date.now(), scanning: false } }
-    catch (error) { job.cleanup = { ...job.cleanup, candidates: [], scannedAt: Date.now(), scanning: false, error: (error.stderr || error.message).trim() } }
+    try { const result = await scanCleanup(repo.path, repo.branch); job.cleanup = { ...job.cleanup, ...result, scanId: randomUUID(), scannedAt: Date.now(), scanning: false } }
+    catch (error) { job.cleanup = { ...job.cleanup, candidates: [], review: [], blocked: [], scannedAt: Date.now(), scanning: false, error: (error.failure || diagnostic(error)).output } }
     finally { job.busy = false; notify() }
   }
   handle('cleanup-toggle', async (native, folder, enabled) => {
@@ -133,28 +136,51 @@ exports.start = async ({ handle, emit, dir, cache, legacy }) => {
     if (enabled) refreshCleanup(repo); else { job.cleanup = null; notify() }
     return { ...repo }
   })
-  handle('cleanup-refresh', async (native, folder) => { const repo = getRepo(folder); if (!repo.cleanupEnabled) throw new Error('请先开启清理候选检查。'); await refreshCleanup(repo) })
-  handle('cleanup-confirm', async (native, folder, ids) => {
-    const repo = getRepo(folder), job = getJob(repo)
-    if (!repo.cleanupEnabled || job.busy || job.pending || !Array.isArray(ids) || !ids.length || ids.length > (job.cleanup?.candidates?.length || 0) || new Set(ids).size !== ids.length) throw new Error('选择无效或仓库正在处理任务。')
-    const candidates = ids.map(id => job.cleanup?.candidates?.find(item => item.id === id))
-    if (candidates.some(item => !item)) throw new Error('候选列表已变化，请刷新后重新选择。')
-    job.busy = true; notify()
+  handle('cleanup-refresh', async (_, folder) => {
+    const repo=getRepo(folder)
+    if (getJob(repo).busy || getJob(repo).pending) throw Error('仓库正在处理任务，请稍候。')
+    refreshCleanup(repo)
+  })
+  handle('cleanup-log', (_, id) => {
+    if (!id) return tasks.list()
+    const task=tasks.get(id)
+    if (!task) throw Error('找不到这条任务记录。')
+    return task
+  })
+  handle('cleanup-review', async (_, folder) => {
+    const info=await inspect(path.resolve(folder))
+    const repo=config.repos.find(r=>projectKey(r.path)===projectKey(info.root))
+    try { return await scanCleanup(info.root,repo?.branch || info.defaultBranch) }
+    catch(e) { throw Error((e.failure || diagnostic(e)).output) }
+  })
+  handle('cleanup-confirm', async (native, folder, ids, scanId, remote=false) => {
+    const repo=getRepo(folder), job=getJob(repo)
+    const available=job.cleanup?.candidates || []
+    if (job.busy || job.pending || typeof remote!=='boolean' || !scanId || scanId!==job.cleanup?.scanId ||
+        !Array.isArray(ids) || !ids.length || ids.length>available.length || new Set(ids).size!==ids.length) {
+      throw Error('仓库忙或候选已更新，请重新审查。')
+    }
+    const candidates=ids.map(id=>available.find(item=>item.id===id))
+    if (candidates.some(c=>!c || (!remote && !c.local))) throw Error('清理范围已变化，请重新审查。')
+    job.busy=true
+    notify()
     try {
-      const detail = candidates.map(item => `${item.name}：${[item.local && '本地', ...item.remotes.map(remote => `远程 ${remote.remote}`)].filter(Boolean).join('、')}${item.local?.worktree ? '；删除 worktree：' + item.local.worktree : ''}`).join('\n')
-      const result = await native("confirm", { type: 'warning', title: '确认清理分支', message: `确定将以下 ${candidates.length} 项加入删除队列？`, detail: detail + '\n\n远程分支会从服务器删除，worktree 目录会被删除；执行前再次检查，无法保证可恢复。', buttons: ['取消', '确认加入队列'], defaultId: 0, cancelId: 0, noLink: true })
-      if (result.response !== 1) { job.busy = false; notify(); return false }
-      job.cleanup.queue = candidates.map(item => ({ ...item, status: '等待中' })); notify()
-      ;(async () => {
-        for (const item of job.cleanup.queue) {
-          item.status = '删除中'; notify()
-          try { await removeCandidate(repo.path, repo.branch, item); item.status = '已删除'; log(repo, `已清理分支：${item.name}`) }
-          catch (error) { item.status = '失败'; item.error = (error.stderr || error.message).trim(); notify() }
-        }
-        job.busy = false; notify(); branchIndex.refreshKnown(repo); await refreshCleanup(repo)
-      })().catch(error => { job.busy = false; job.cleanup.error = error.message; notify() })
-      return true
-    } catch (error) { job.busy = false; notify(); throw error }
+      const detail=candidates.map(c=>[c.name,c.local && !c.detached && '本地分支',c.local?.worktree,
+        ...(remote ? c.remotes.map(r=>'远端 '+r.remote+'/'+c.name) : [])].filter(Boolean).join('  ·  ')).join('\n')
+      const result=await native('confirm',{ type:'warning',title:'确认清理',
+        message:`确认删除 ${ids.length} 项？${remote?'包含所列远端分支。':'不会删除远端分支。'}`,
+        detail:folder+'\n\n'+detail+'\n\n执行前会重新检查。删除工作树会移除目录，清理结果不保证可恢复。',
+        buttons:['取消','确认删除'],defaultId:0,cancelId:0,noLink:true })
+      if (result.response!==1) {job.busy=false;notify();return false}
+      tasks.run(repo,candidates,remote).then(result=>{
+        log(repo,`清理结束 · 成功 ${result.done} · 失败 ${result.failed}`)
+      }).catch(()=>log(repo,'任务中断，请重新扫描并查看日志。')).finally(()=>{
+        job.busy=false
+        branchIndex.refreshKnown(repo)
+        refreshCleanup(repo)
+      })
+      return tasks.list()[0].id
+    } catch(error) {job.busy=false;notify();throw error}
   })
   handle('changes', async (native, folder) => listChanges(getRepo(folder).path))
   handle('change-content', async (native, folder, file, side) => readPreview(getRepo(folder).path, file, side))
@@ -212,6 +238,11 @@ exports.start = async ({ handle, emit, dir, cache, legacy }) => {
 
     mkdirSync(dir, { recursive: true })
     mkdirSync(cache, { recursive: true })
+    const tasks=await createTasks(cache,(items,warning)=>{
+      state.tasks=items
+      state.journalWarning=warning
+      emit('cleanup-progress',{items,warning})
+    })
     settingsStore = createSettingsStore(path.join(dir, 'settings.json'))
     try { config = await settingsStore.load() }
     catch (err) {
@@ -240,5 +271,5 @@ exports.start = async ({ handle, emit, dir, cache, legacy }) => {
     }, 60000).unref()
     }
     notify()
-    return () => settingsWriting > 0 || [...jobs.values()].some(job => job.busy || job.pending)
+    return () => tasks.busy() || settingsWriting > 0 || [...jobs.values()].some(job => job.busy || job.pending)
 }

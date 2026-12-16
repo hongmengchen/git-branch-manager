@@ -13,6 +13,7 @@ pdfjs.GlobalWorkerOptions.workerSrc = pdfWorker
 self.MonacoEnvironment = { getWorker: () => new EditorWorker() }
 loader.config({ monaco })
 import { api } from './api.js'
+import { Cleanup, TaskDock, TaskDrawer } from './cleanup.jsx'
 const canSelectFile = file => !/[RCUD]/.test(file.status) && !['AA', 'DD'].includes(file.status)
 function PdfPreview({ base64 }) {
   const canvas = useRef(null)
@@ -49,31 +50,6 @@ function FilePreview({ viewer, mode }) {
   if (!diff) return <div className="viewer-message">文件过大或不是 UTF-8 文本，无法显示代码差异。</div>
   return <DiffEditor original={diff.original} modified={diff.modified} originalModelPath={'original/' + viewer.file.path} modifiedModelPath={'modified/' + viewer.file.path} theme={matchMedia('(prefers-color-scheme: dark)').matches?'vs-dark':'light'} options={{ readOnly: true, originalEditable: false, minimap: { enabled: false }, renderSideBySide: true, automaticLayout: true, scrollBeyondLastLine: false }}/>
 }
-function Cleanup({ repo, job, onChange, visible }) {
-  const [selected, setSelected] = useState([])
-  const [error, setError] = useState('')
-  const [sort, setSort] = useState('default')
-  const cleanup = job.cleanup || {}, candidates = cleanup.candidates || []
-  const maxBehind = item => Math.max(0, ...[item.local, ...item.remotes].filter(Boolean).map(ref => ref.behind))
-  const orderedCandidates = sort === 'default' ? candidates : [...candidates].sort((a, b) => (sort === 'desc' ? maxBehind(b) - maxBehind(a) : maxBehind(a) - maxBehind(b)) || a.name.localeCompare(b.name))
-  const selectedIds = candidates.filter(item => selected.includes(item.id)).map(item => item.id)
-  useEffect(() => { if (cleanup.scanning) setSelected([]) }, [cleanup.scanning])
-  async function run(fn) { setError(''); try { await fn() } catch (e) { setError(e.message.replace(/^Error invoking remote method '[^']+': Error: /, '')) } }
-  return <aside className="cleanup-panel" aria-label="可清理候选" hidden={!visible}>
-    <div className="cleanup-header">
-      <div className="cleanup-title"><div><h2>可清理候选 <span>{candidates.length}</span></h2><p>按仓库检查间隔自动扫描</p></div><button className="switch" role="switch" aria-label="自动检查可清理分支" aria-checked={!!repo.cleanupEnabled} disabled={job.busy} onClick={() => run(async () => { onChange(await api.cleanupToggle(repo.path, !repo.cleanupEnabled)); setSelected([]) })}><span/></button></div>
-      <div className="cleanup-toolbar"><button className="secondary" disabled={!repo.cleanupEnabled || job.busy} onClick={() => run(() => api.cleanupRefresh(repo.path))}><RefreshCw size={14} className={cleanup.scanning ? 'spin' : ''}/>刷新</button><button className="secondary" disabled={!repo.cleanupEnabled || job.busy || !selectedIds.length} onClick={() => run(async () => { if (await api.cleanupConfirm(repo.path, selectedIds)) setSelected([]) })}>审查清理{selectedIds.length ? ` (${selectedIds.length})` : ''}</button></div>
-      <label className="cleanup-sort">排序 <select value={sort} onChange={e => setSort(e.target.value)} aria-label="候选分支排序"><option value="default">默认顺序</option><option value="desc">落后提交数：多到少</option><option value="asc">落后提交数：少到多</option></select></label>
-      <label className="cleanup-select-all"><input type="checkbox" ref={node => { if (node) node.indeterminate = selectedIds.length > 0 && selectedIds.length < candidates.length }} checked={candidates.length > 0 && selectedIds.length === candidates.length} disabled={!repo.cleanupEnabled || !candidates.length || job.busy} onChange={e => setSelected(e.target.checked ? candidates.map(item => item.id) : [])}/>全选候选 <span>已选 {selectedIds.length} 项</span></label>
-    </div>
-    <div className="cleanup-scroll" tabIndex={0} aria-label="清理候选列表">
-      {repo.cleanupEnabled && <p className="cleanup-note">基准：{cleanup.base || 'origin 默认分支'}。仅列出已合并且符合条件的分支；排序采用该分支本地及远程中最大的落后数。清理前需再次确认，远程删除会影响其他人。</p>}
-      {(error || cleanup.error) && <div className="error" role="alert">{error || cleanup.error}</div>}
-      {!repo.cleanupEnabled ? <p className="cleanup-empty">开启自动检查后，在此审查可清理的分支和 worktree。</p> : cleanup.scanning ? <p className="cleanup-empty">正在检查远程分支和工作区…</p> : !candidates.length ? <p className="cleanup-empty">暂无可清理的分支</p> : <div className="cleanup-list">{orderedCandidates.map(item => <label className="cleanup-item" key={item.id}><input type="checkbox" disabled={job.busy} checked={selectedIds.includes(item.id)} onChange={e => setSelected(items => e.target.checked ? [...items, item.id] : items.filter(id => id !== item.id))}/><span><strong>{item.name}</strong><small>{[item.local && `本地 · 落后 ${item.local.behind} 个提交`, ...item.remotes.map(remote => `远端 ${remote.remote} · 落后 ${remote.behind} 个提交`)].filter(Boolean).join(' / ')}</small>{item.local?.worktree && <small>删除 worktree：{item.local.worktree}</small>}</span></label>)}</div>}
-      {!!cleanup.queue?.length && <div className="cleanup-queue"><h2>删除队列</h2>{cleanup.queue.map(item => <div key={item.id}><span>{item.name} <small>{[item.local && '本地', ...item.remotes.map(remote => `远端 ${remote.remote}`)].filter(Boolean).join('、')}</small></span><span>{item.status}{item.error && `：${item.error}`}</span></div>)}</div>}
-    </div>
-  </aside>
-}
 function App() {
   const [config, setConfig] = useState({ path: '', branch: '', minutes: 15 })
   const [branches, setBranches] = useState([])
@@ -94,6 +70,10 @@ function App() {
   const [branchFilter, setBranchFilter] = useState('all')
   const [branchSearch, setBranchSearch] = useState('')
   const [branchBase, setBranchBase] = useState('')
+  const [taskId,setTaskId]=useState(null)
+  const [tasks,setTasks]=useState([])
+  const [journalWarning,setJournalWarning]=useState('')
+  useEffect(()=>api.onProgress(({items,warning})=>{setTasks(items);setJournalWarning(warning)}),[])
   const [cleanupVisible, setCleanupVisible] = useState(true)
   const branchRequest = useRef(0)
   const fileRequest = useRef(0)
@@ -110,7 +90,7 @@ function App() {
       setRepos(next.repos)
       setConfig(current => next.repos.find(repo => repo.path === current.path) ?? {path:'',branch:'',minutes:15})
     })
-    api.initial().then(async data => { setRepos(data.config.repos); setState(data.state); if (data.config.repos.length) await selectRepo(data.config.repos[0]) }).catch(err => setError(err.message))
+    api.initial().then(async data => { setTasks(data.state.tasks||[]); setJournalWarning(data.state.journalWarning||''); setRepos(data.config.repos); setState(data.state); if (data.config.repos.length) await selectRepo(data.config.repos[0]) }).catch(err => setError(err.message))
     return unsubscribe
   }, [])
   useEffect(() => {
@@ -188,6 +168,7 @@ function App() {
         {!matchingRepos.length && <div className="nav-empty">{query ? "没有匹配的仓库" : "尚未添加仓库"}</div>}
       </nav>
 
+      <TaskDock tasks={tasks} open={setTaskId}/>
       <div className="sidebar-bottom"><div className="side-status"><span className={runningCount ? 'dot active' : 'dot'}/>{runningCount ? `${runningCount} 个仓库同步中` : '定时同步已停止'}</div><div className="side-caption">关闭窗口后继续在托盘运行</div></div>
     </aside>
     <main>
@@ -220,10 +201,11 @@ function App() {
           <div className="branch-tools"><div className="branch-filters" aria-label="分支类型">{[['all','全部'],['local','本地'],['remote','远程']].map(([key, text]) => <button key={key} aria-pressed={branchFilter === key} onClick={() => setBranchFilter(key)}>{text}{branchData && <span>{key === 'all' ? branchData.branches.length : branchData.branches.filter(b => key === 'local' ? b.local : b.remotes.length).length}</span>}</button>)}</div><div className="branch-search"><Search size={15}/><input aria-label="搜索分支" placeholder="搜索分支" value={branchSearch} onChange={e => setBranchSearch(e.target.value)}/></div></div>
           {branchError && <div className="branch-message error" role="alert">{branchError}</div>}
           {!branchData && branchLoading ? <div className="branch-message">正在建立分支索引…</div> : branchData && <>{!branchData.baseExists && <div className="branch-warning"><AlertCircle size={16}/>基准分支不存在，请重新选择对比基准。</div>}<div className="branch-list"><div className="branch-list-head"><span>分支 / 位置</span><span>领先</span><span>落后</span></div>{visibleBranches.map(b => <div className="branch-group" key={b.name}><div className="branch-group-title"><GitBranch size={16}/>{b.remotes.length ? <button className="branch-link" title="在浏览器打开远程分支" onClick={() => openBranch((b.remotes.find(r => r.remote === 'origin') || b.remotes[0]).remote, b.name)}>{b.name}<ExternalLink size={13}/></button> : <strong title={b.name}>{b.name}</strong>}{b.local?.current && <span className="branch-tag">当前</span>}{b.local && b.name === branchData.base && <span className="branch-tag base">基准</span>}<span className="branch-created" title="来自本地 Git reflog 的创建记录；记录可能过期，且不代表远程分支的创建时间。">{b.local?.createdAt ? `本地创建 ${new Date(b.local.createdAt).toLocaleString()}` : '创建时间未知'}</span></div>{[...(b.local ? [b.local] : []), ...b.remotes].map(ref => <div key={ref.ref} className="branch-ref"><div className="branch-ref-info"><span className="branch-ref-label">{ref.type === 'local' ? <HardDrive size={14}/> : <Cloud size={14}/>}<span title={ref.type === 'local' ? '本地' : ref.remote}>{ref.type === 'local' ? '本地' : `远程 · ${ref.remote}`}</span></span>{ref.type === 'remote' && <button className="branch-open" aria-label={`在浏览器打开 ${ref.remote}/${b.name}`} title={`在浏览器打开 ${ref.remote}/${b.name}`} onClick={() => openBranch(ref.remote, b.name)}><ExternalLink size={13}/></button>}{ref.localComparison && <small>{ref.localComparison.error || `本地相对 ${ref.remote}：领先 ${ref.localComparison.ahead} · 落后 ${ref.localComparison.behind}`}</small>}</div>{ref.comparison.error ? <span className="branch-unavailable">{ref.comparison.error}</span> : <><span className="branch-count" aria-label={`相对基准领先 ${ref.comparison.ahead} 个提交`}><ArrowUp size={13}/>{ref.comparison.ahead}</span><span className="branch-count" aria-label={`相对基准落后 ${ref.comparison.behind} 个提交`}><ArrowDown size={13}/>{ref.comparison.behind}</span></>}</div>)}</div>)}</div>{!visibleBranches.length && <div className="branch-message">{branchData.branches.length ? '没有找到匹配的分支' : '暂无分支'}</div>}</>}
-        </div><Cleanup key={config.path} repo={config} job={job} visible={cleanupVisible} onChange={saved => { setConfig(saved); setRepos(items => items.map(item => item.path === saved.path ? saved : item)) }}/></section>}
+        </div><Cleanup onStart={setTaskId} key={config.path} repo={config} job={job} visible={cleanupVisible} onChange={saved => { setConfig(saved); setRepos(items => items.map(item => item.path === saved.path ? saved : item)) }}/></section>}
       </div></div>
       </>}
     </main>
+    {taskId && <TaskDrawer tasks={tasks} id={taskId} setId={setTaskId} warning={journalWarning}/>}
     {viewer && <div className="viewer-backdrop" onClick={() => { fileRequest.current++; setViewer(null) }}><section className="viewer" role="dialog" aria-modal="true" aria-label="文件查看" onClick={e => e.stopPropagation()}><div className="viewer-header"><div><strong title={viewer.file.path}>{viewer.file.path}</strong><p>{viewer.side === 'staged' ? '已暂存版本' : '工作区版本'} · 只读</p></div>{viewer.kind === 'html' && !viewer.missing && <div className="preview-tabs"><button className={viewerMode === 'preview' ? 'selected' : ''} onClick={() => setViewerMode('preview')}>效果预览</button><button className={viewerMode === 'diff' ? 'selected' : ''} onClick={() => setViewerMode('diff')}>代码差异</button></div>}<button className="secondary" onClick={() => { fileRequest.current++; setViewer(null) }}>关闭</button></div>{viewer.loading ? <div className="viewer-message">正在读取文件…</div> : viewer.error ? <div className="viewer-message">{viewer.error}</div> : <FilePreview viewer={viewer} mode={viewerMode}/>}</section></div>}
   </div>
 }

@@ -52,6 +52,7 @@ jobs:
       - run: npm run dist
       - run: node scripts/verify-update.cjs
       - run: npm run smoke
+      - run: npm run test:ui
       - run: Copy-Item *-plugin.zip release
       - name: Universal package contract
         shell: pwsh

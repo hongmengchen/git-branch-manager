@@ -35,6 +35,34 @@ node cli.cjs tui
 
 TUI 用方向键选择、Enter 查看、Esc 返回、q 退出。普通命令不提示输入，`--json` 只向 stdout 输出结果。错误写入 stderr，退出码 0 表示成功、1 表示执行失败、2 表示用法错误、130 表示取消。取消等待不会撤销已提交给共享后台的操作。
 
+## 审查清理（1.3 起）
+
+在「分支 → 清理建议」手动扫描，或按仓库开启定期检查。扫描会查询已配置远端，不会自动拉取、同步或删除。仅在可信项目中使用。缺少 origin 默认分支的最新提交时，先按项目流程获取引用。
+
+- **已合并**要求本地和所有同名远端分支均已进入 origin 默认分支的提交历史。优先展示已失去上游、仅本地、附带干净工作树和长期落后的候选。最近提交时间不能代表最近使用时间。
+- **需复核**包括与主线最近 256 个第一父提交中某棵树相同的分支，以及至少 30 天没有新提交但仍有独有内容的分支。快照相同只能提示可能压缩合并。此组不提供删除。
+- **已保护**包括默认分支、配置的同步目标、主工作树或当前工作树、锁定或异常工作树、包含修改或未跟踪或忽略文件的工作树，以及其他无法确认已合并的引用。干净的分离工作树可单独列为候选。
+
+默认仅选本地项。选中关联工作树的分支会一起移除所列目录。勾选「包含远端」会清空之前的选择，审查时请核对所有同名远端。最终系统确认默认取消。执行前重新比对基准、引用和工作树，远端逐条带预期提交校验，本地使用 `git branch -d`，不会强制清除文件。远端拒绝时保留尚未处理的本地项。已经发生的删除不会自动回滚。
+
+任务抽屉显示当前目录、命令和按候选计算的处理进度。点击「转到后台」或按 Esc 收起，在侧栏重新打开。失败和部分完成都计入已处理，展开查看每步耗时、退出码及服务端拒绝原因。进程意外中断后请重新扫描，工具不自动重试。最近 20 批记录保存在 `%LOCALAPPDATA%\hmck\git-branch-manager\cleanup-tasks.json`，包含本机路径、引用名和截断的错误信息。已过滤常见地址与凭据格式，对外分享前仍请检查。
+
+### Codex 和其他 Agent
+
+通用包和 npm 包带有可选 [git-branch-review 技能](skills/git-branch-review/SKILL.md)。可将其目录复制到 `~/.codex/skills/`，确保 1.3 及以上命令在 PATH 中，或直接指定通用包的 cli.cjs。TUI 选中仓库按 `x` 查看建议，`t` 查看任务，`r` 刷新。
+
+```powershell
+node cli.cjs review --project . --limit 5 --json
+node cli.cjs review --page 2 --limit 5 --json
+node cli.cjs review --project . --id "branch:feature/example" --json
+node cli.cjs tasks --json
+node cli.cjs tasks --id "<任务 ID>" --json
+```
+
+`review` 省略项目时检查关注列表，空列表回退到当前目录。`schema: 1` 返回每仓库的基准、分类计数、`more` 和精简的 `items`，每项目默认 8 项，最大 100。优先返回已合并和待复核项，`--search` 或 `--id` 可查保护原因。多项目部分失败会在相应报告标明 `error`。`age` 为提交距今天数，`behind` 为同名引用最小落后数。`tasks` 不带 ID 只列摘要。两条命令只读，不启动定时同步，也不提供删除开关。
+
+设计参考 [Worktrunk](https://worktrunk.dev/remove/)、[LazyWorktree](https://github.com/chmouel/lazyworktree/blob/main/docs/cli/cleanup.md) 和 [Git push 逐引用输出](https://git-scm.com/docs/git-push)。
+
 ## 使用
 
 需要 Git for Windows 和 Windows PowerShell。同步只做快进，工作区有变更、分支分叉或其他工作树正在使用目标分支时跳过。清理候选会在操作前复核，请仔细核对确认框。关闭窗口后托盘继续工作，退出最后一个客户端后停止调度。

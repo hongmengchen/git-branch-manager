@@ -14,7 +14,8 @@ function openPipe(pipe) {
   })
 }
 
-async function connect({root, manifest, dir, cache, legacy, worker, native, event, failed}) {
+async function connect(options, retries=2) {
+  const {root, manifest, dir, cache, legacy, worker, native, event, failed}=options
   fs.mkdirSync(cache,{recursive:true})
   const key = path.join(cache,'endpoint')
   try { fs.writeFileSync(key, randomUUID(), {flag:'wx', mode:0o600}) }
@@ -38,15 +39,15 @@ async function connect({root, manifest, dir, cache, legacy, worker, native, even
   }
   if (!client) throw new Error('无法连接后台服务，请重试')
   const pending = new Map()
-  let closed = false
+  let closed = false, connected=false
   function send(data) { if (!client.destroyed) client.write(JSON.stringify(data)+'\n') }
   client.on('error',() => client.destroy())
   client.on('close',() => {
     for(const item of pending.values()) item.reject(new Error('后台服务已退出'))
     pending.clear()
-    if (!closed) failed('后台服务已退出')
+    if (connected && !closed) failed('后台服务已退出')
   })
-  readline.createInterface({input:client}).on('line', async line => {
+  readline.createInterface({input:client}).on('error',()=>client.destroy()).on('line', async line => {
     try {
       const msg = JSON.parse(line)
       if (msg.action) {
@@ -71,10 +72,21 @@ async function connect({root, manifest, dir, cache, legacy, worker, native, even
     })
   }
   function close() { closed=true; client.destroy() }
-  try {
-    const version=await call('$hello')
-    if (version!==manifest.version) throw new Error('另一窗口正在使用不同版本，请退出该工具后重试')
-    return {call, close, pending}
-  } catch (err) { close(); throw err }
+  // A worker can exit between a successful pipe connection and its handshake.
+  // Retry only the handshake. Never replay caller operations.
+  let version
+  try { version=await call('$hello') }
+  catch(err) {
+    close()
+    if (!retries) throw err
+    await delay(100)
+    return connect(options,retries-1)
+  }
+  if (version!==manifest.version) {
+    close()
+    throw new Error('另一窗口正在使用不同版本，请退出该工具后重试')
+  }
+  connected=true
+  return {call, close, pending}
 }
 module.exports={connect}

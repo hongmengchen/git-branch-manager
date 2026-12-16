@@ -72,7 +72,7 @@ const server = net.createServer(socket => {
       item.reject(new Error('窗口已关闭'))
     }
   })
-  readline.createInterface({input:socket}).on('line', line => {
+  readline.createInterface({input:socket}).on('error',()=>socket.destroy()).on('line', line => {
     try { receive(socket, JSON.parse(line)) } catch { socket.destroy() }
   })
 })
