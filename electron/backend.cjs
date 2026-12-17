@@ -109,6 +109,13 @@ exports.start = async ({ handle, emit, dir, cache, legacy }) => {
     if (force || !result.data) branchIndex.refresh(repo, base)
     return branchIndex.snapshot(repo, base)
   })
+  handle('open-project', async (_, folder, worktree, target) => {
+    const repo = getRepo(folder)
+    if (typeof worktree !== 'string' || !path.isAbsolute(worktree)) throw Error('工作树目录无效。')
+    const trees = parseWorktrees(await git(repo.path, ['worktree', 'list', '--porcelain', '-z']))
+    if (!trees.some(tree => projectKey(tree.worktree) === projectKey(worktree))) throw Error('工作树已变更，请刷新后重试。')
+    return require('./open-project.cjs').openProject(worktree, target)
+  })
   handle('open-branch', async (native, folder, remote, name) => {
     const repo = getRepo(folder)
     if (typeof remote !== 'string' || typeof name !== 'string' || !remote || remote.startsWith('-') || name.length > 1024) throw new Error('无效的远程分支。')

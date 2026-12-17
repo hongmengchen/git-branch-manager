@@ -227,3 +227,9 @@ header{padding:0 27px}}@media(prefers-reduced-motion:reduce){.spin{animation:non
 .welcome .error{overflow-wrap:anywhere;max-width:100%}
 .changes{margin-top:0}
 .primary:not(:disabled):hover{background:var(--solid);opacity:.86;color:var(--on-solid)}
+
+.open-project{position:relative;flex:none;color:var(--ink);font-size:12px}
+.open-project summary{display:flex;align-items:center;gap:5px;cursor:pointer;list-style:none;padding:7px 10px;border:1px solid var(--line);border-radius:7px;background:var(--raised)}
+.open-project summary::-webkit-details-marker{display:none}.open-project summary:hover,.open-project summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.open-project>div{position:absolute;right:0;top:calc(100% + 5px);z-index:15;min-width:135px;padding:4px;background:var(--panel);border:1px solid var(--line);border-radius:8px;box-shadow:0 6px 20px #0003}
+.open-project>div button{display:block;width:100%;padding:8px;text-align:left;border:0;border-radius:5px;background:transparent;color:var(--ink);cursor:pointer}.open-project>div button:hover,.open-project>div button:focus-visible{background:var(--raised)}

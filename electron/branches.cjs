@@ -6,10 +6,12 @@ async function git(repo, args) {
 }
 async function listBranches(repo, configuredBranch, requestedBase = '') {
   if (typeof requestedBase !== 'string' || requestedBase.length > 1024) throw new Error('无效的对比基准。')
-  const [output, remoteOutput] = await Promise.all([
+  const [output, remoteOutput, treeOutput] = await Promise.all([
     git(repo, ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(symref)%00%(HEAD)', 'refs/heads/', 'refs/remotes/']),
-    git(repo, ['remote'])
+    git(repo, ['remote']),
+    git(repo, ['worktree', 'list', '--porcelain', '-z'])
   ])
+  const trees = require('./cleanup.cjs').parseWorktrees(treeOutput)
   const remoteNames = remoteOutput.split(/\r?\n/).filter(Boolean).sort((a, b) => b.length - a.length)
   const rows = output.split(/\r?\n/).filter(Boolean).map(line => {
     const [ref, oid, symref, head] = line.split('\0')
@@ -28,7 +30,7 @@ async function listBranches(repo, configuredBranch, requestedBase = '') {
   for (const row of rows) {
     if (!groups.has(row.name)) groups.set(row.name, { name: row.name, local: null, remotes: [] })
     const group = groups.get(row.name)
-    if (row.type === 'local') group.local = row
+    if (row.type === 'local') { row.worktree = trees.find(tree => tree.branch === row.ref)?.worktree || ''; group.local = row }
     else group.remotes.push(row)
   }
   const tasks = []

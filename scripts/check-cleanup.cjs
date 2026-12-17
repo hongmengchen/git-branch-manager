@@ -13,13 +13,14 @@ const candidates=['fix/sidebar-spacing','feat/navigation','refactor/preview','re
 }))
 const cleanup={base:'origin/main',candidates,scanId:'scan1',scannedAt:Date.now(),review:[{name:'squash',reason:'与主线近期快照一致'}],blocked:[{name:'main',reason:'默认分支'}]}
 const ref={type:'local',ref:'main',current:true,comparison:{ahead:0,behind:0}}
-const branches=['main',...candidates.map(c=>c.name)].map((name,i)=>({name,local:{...ref,ref:name,current:i===0},remotes:[]}))
+const branches=['main',...candidates.map(c=>c.name)].map((name,i)=>({name,local:{...ref,ref:name,current:i===0,worktree:i===1?candidates[1].local.worktree:folder},remotes:[]}))
 const current={name:candidates[1].name,label:'移除工作树',worktree:candidates[1].local.worktree,cwd:folder,command:'git -C "C:/demo/design-system" worktree remove -- "C:/demo/worktrees/navigation"',started:Date.now()}
 const task={id:'job',repo:folder,started:Date.now(),total:2,processed:1,done:1,failed:0,current}
 const items=[{name:candidates[0].name,status:'done',steps:[]},{name:current.name,status:'running',steps:[current]}]
-let confirmed,copied,retried,openedRequest
+let confirmed,copied,retried,openedRequest,openedProject
 ipcMain.handle('plugin',(event,method,...args)=>{
  if(method==='review-requests')return [{name:'origin',host:'github.com',project:'example/demo',provider:'github',items:[{id:7,title:'Review feature',state:'open',author:'alice',source:'feature',target:'main'},{id:8,title:'Merged change',state:'merged',author:'bob',source:'fix',target:'main'}]},{name:'mirror',items:[],error:'认证失败或权限不足'}]
+ if(method==='open-project'){openedProject=args;return}
  if(method==='open-review-request'){openedRequest=args;return}
  if(method==='cleanup-refresh'){retried=args;return}
  if(method==='changes')return []
@@ -49,6 +50,9 @@ app.whenReady().then(async()=>{
   fs.writeFileSync(process.env.BRANCH_PREVIEW.replace('.png',tag+'.png'),(await wc.capturePage()).resize({width:1000}).toPNG())
  }
  await win.loadFile(path.resolve(__dirname,'../bundled/git-branch-manager/dist/index.html'))
+ await click('header .open-project summary')
+ await click('header .open-project button:nth-child(2)')
+ assert.deepEqual(openedProject,[folder,folder,'terminal'])
  await click('.page-nav button:nth-child(3)')
  await wait("document.querySelector('.request-panel')?.innerText.includes('Review feature')")
  assert(await js("document.querySelector('.request-panel').innerText.includes('认证失败')"))
@@ -58,6 +62,10 @@ app.whenReady().then(async()=>{
  await js("document.querySelector('#request-state').value='all';document.querySelector('#request-state').dispatchEvent(new Event('change',{bubbles:true}))")
  await wait("document.querySelector('.request-panel')?.innerText.includes('Merged change')")
  await click('.page-nav button:nth-child(2)')
+ await wait("!!document.querySelector('.branch-group-title .open-project')")
+ await click('.branch-group-title .open-project summary')
+ await click('.branch-group-title .open-project button:nth-child(3)')
+ assert.deepEqual(openedProject,[folder,folder,'vscode'])
  await click('.cleanup-modes button:nth-child(2)')
  await wait("document.body.innerText.includes('squash')")
  await click('.cleanup-modes button:first-child')
