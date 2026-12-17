@@ -1,6 +1,7 @@
 const { execFile } = require('node:child_process')
 const { promisify, stripVTControlCharacters } = require('node:util')
 const {createHash}=require('node:crypto')
+const fs=require('node:fs/promises'),path=require('node:path')
 const exec = promisify(execFile)
 const { projectKey } = require('../runtime/terminal.cjs')
 const worktreeArgs = ['worktree','list','--porcelain','-z']
@@ -167,6 +168,10 @@ async function scanCleanup(repo, protectedBranch, { only, report, cache, retry }
     const wt=worktrees.find(w=>w.branch===ref)
     item.local={oid,worktree:wt?.worktree||''}
     const source=states.find(s=>s.remote===remote)
+    if (remote && upstream?.startsWith('refs/heads/')) {
+      const ref=source?.refs.find(r=>'refs/heads/'+r.name===upstream)
+      if(ref) item.local.upstream={remote,ref:upstream,oid:ref.oid}
+    }
     item.gone=!partial && !!source && upstream?.startsWith('refs/heads/') && !source.names.has(upstream)
   }
   for (const state of states) for (const ref of state.refs) {
@@ -215,6 +220,13 @@ async function scanCleanup(repo, protectedBranch, { only, report, cache, retry }
     try {
       for(const ref of refs) Object.assign(ref,await comparison(ref.oid))
     } catch { reject('提交不可用，请先获取最新引用');return }
+    if(item.local?.upstream) {
+      try {
+        const count=(await run(['rev-list','--count',item.local.upstream.oid+'..'+item.local.oid],'核对上游差异')).trim()
+        if(!/^\d+$/.test(count)) throw Error('invalid count')
+        item.local.upstream.ahead=Number(count)
+      } catch { reject('无法核实上游提交，请先获取最新引用');return }
+    }
     if (refs.some(r=>r.ahead!==0)) {
       if (trees && refs.every(r=>!r.ahead || trees.has(meta.get(r.oid)?.tree))) reject('与主线近期快照一致，可能已压缩合并',true)
       else if (age>=30) reject('超过 30 天未提交，仍有独有提交',true)
@@ -223,6 +235,7 @@ async function scanCleanup(repo, protectedBranch, { only, report, cache, retry }
     }
     const behind=Math.min(...refs.map(r=>r.behind))
     const reasons=['已合并']
+    if(item.local?.upstream?.ahead) reasons.push('本地领先上游 '+item.local.upstream.ahead+' 个提交，删除时需复核')
     if(item.gone) reasons.push('上游已删除')
     if(wt) reasons.push('工作树干净')
     if(partial && !item.detached){item.readOnly=true;reasons.push('远端未全部核实，仅供查看')}
@@ -241,6 +254,36 @@ function identity({id,name,base,local,remotes,detached}) {
   return JSON.stringify({id,name,base,local,remotes,detached})
 }
 
+async function deleteReviewedBranch(repo,name,oid,report) {
+  const common=(await git(repo,['rev-parse','--git-common-dir'],report,'定位仓库配置')).trim()
+  const config=path.resolve(repo,common,'config'), lock=config+'.lock'
+  let locked=false,removed=false
+  try {
+    if((await fs.lstat(config)).isSymbolicLink())throw Error('仓库配置使用符号链接，请手动核对后清理。')
+    const mode=(await fs.stat(config)).mode
+    const handle=await fs.open(lock,'wx',mode)
+    locked=true
+    try { await handle.writeFile(await fs.readFile(config)); await handle.sync() } finally { await handle.close() }
+    // Git edits the prepared copy while the normal config lock excludes other writers.
+    let keys=''
+    try { keys=(await exec('git',['config','--file',lock,'--name-only','--get-regexp','^branch\\.'],{windowsHide:true,timeout:20000})).stdout }
+    catch(e) { if(e.code!==1)throw e }
+    const prefix='branch.'+name+'.'
+    if(keys.split(/\r?\n/).some(k=>k.startsWith(prefix) && !k.slice(prefix.length).includes('.'))) {
+      await exec('git',['config','--file',lock,'--remove-section','branch.'+name],{windowsHide:true,timeout:20000})
+    }
+    const trees=parseWorktrees(await git(repo,worktreeArgs,report,'复核分支占用'))
+    if(trees.some(w=>w.branch==='refs/heads/'+name))throw Error('分支正在被工作树使用，请重新审查。')
+    await git(repo,['update-ref','-d','refs/heads/'+name,oid],report,'删除已合并的本地 '+name)
+    removed=true
+    await fs.rename(lock,config)
+    locked=false
+  } catch(error) {
+    if(removed) error.completed=['本地分支已删除，配置清理未完成']
+    throw error
+  } finally { if(locked)await fs.unlink(lock).catch(()=>{}) }
+}
+
 async function removeCandidate(repo, protectedBranch, candidate, {report,remote=false}={}) {
   if(candidate.readOnly)throw Error('过期或不完整的记录仅供查看，请重新审查。')
   const result=await scanCleanup(repo,protectedBranch,{only:candidate.id,report})
@@ -256,6 +299,11 @@ async function removeCandidate(repo, protectedBranch, candidate, {report,remote=
   try {
     const selected=Array.isArray(remote)?remote:[]
     if(selected.some(name=>!current.remotes.some(r=>r.remote===name)))throw Error('远端已经变化。')
+    if(current.local?.upstream?.ahead) {
+      const latest=await scanCleanup(repo,protectedBranch,{only:candidate.id,report})
+      const verified=latest.candidates.find(item=>item.id===candidate.id)
+      if(latest.unavailable || verified?.readOnly || !verified || identity(verified)!==identity(candidate)) throw Error('分支或远端状态已变化，请重新审查。')
+    }
     for (const target of current.remotes.filter(r=>remote===true || selected.includes(r.remote))) {
       const ref='refs/heads/'+current.name
       await execute(['push','--porcelain','--no-follow-tags','--force-with-lease='+ref+':'+target.oid,'--',target.remote,':'+ref],'删除远端 '+target.remote+'/'+current.name)
@@ -273,10 +321,13 @@ async function removeCandidate(repo, protectedBranch, candidate, {report,remote=
     if(local && !current.detached) {
       const oid=await git(repo,['rev-parse','--verify','refs/heads/'+current.name],report,'复核本地引用')
       if(oid.trim()!==local.oid) throw Error('本地分支状态已变化，请重新审查。')
-      await execute(['branch','-d','--',current.name],'删除本地 '+current.name)
+      if(local.upstream?.ahead) {
+        await deleteReviewedBranch(repo,current.name,local.oid,report)
+        completed.push('删除已合并的本地 '+current.name)
+      } else await execute(['branch','-d','--',current.name],'删除本地 '+current.name)
     }
   } catch(err) {
-    err.completed=completed
+    err.completed=[...completed,...(err.completed||[])]
     throw err
   }
 }

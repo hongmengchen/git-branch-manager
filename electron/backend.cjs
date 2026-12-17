@@ -213,7 +213,7 @@ exports.start = async ({ handle, emit, dir, cache, legacy }) => {
           detail:[repo.path,...items].filter(Boolean).join('\n'),buttons:['取消','确认清理'],defaultId:0,cancelId:0,noLink:true})
         if(answer?.response!==1)throw Error('已取消，本次未删除 Git 资源')
       }
-      await confirm('确认清理以下 Git 资源？移除目录后不保证可恢复。',[c.name,c.local?.worktree,c.local?.oid,...remotes.map(r=>r+'/'+c.name)])
+      await confirm('确认清理以下 Git 资源？移除目录后不保证可恢复。',[c.name,c.local?.worktree,c.local?.oid,c.local?.upstream?.ahead && `已合入目标分支，领先上游 ${c.local.upstream.ahead} 个提交，删除前将重新核实。`,...remotes.map(r=>r+'/'+c.name)])
       if(remotes.length)await confirm('单独确认删除以下远端分支',remotes.map(r=>r+'/'+c.name))
       const recheck=async()=>{
         const next=await preview(p.main,c.id)
@@ -259,7 +259,7 @@ exports.start = async ({ handle, emit, dir, cache, legacy }) => {
     job.busy=true
     notify()
     try {
-      const detail=candidates.map(c=>[c.name,c.local && !c.detached && '本地分支',c.local?.worktree,
+      const detail=candidates.map(c=>[c.name,c.local && !c.detached && '本地分支',c.local?.worktree,c.local?.upstream?.ahead && `已合入目标分支，领先上游 ${c.local.upstream.ahead} 个提交`,
         ...(remote ? c.remotes.map(r=>'远端 '+r.remote+'/'+c.name) : [])].filter(Boolean).join('  ·  ')).join('\n')
       const result=await native('confirm',{ type:'warning',title:'确认清理',
         message:`确认删除 ${ids.length} 项？${remote?'包含所列远端分支。':'不会删除远端分支。'}`,

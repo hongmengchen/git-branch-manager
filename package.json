@@ -1,7 +1,7 @@
 {
   "name": "git-branch-manager",
   "productName": "Git Branch Manager",
-  "version": "1.4.3",
+  "version": "1.4.4",
   "description": "Git branches, workspace changes and scheduled synchronization",
   "author": "hongmengchen",
   "license": "MIT",
