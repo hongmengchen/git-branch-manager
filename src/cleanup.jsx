@@ -93,7 +93,7 @@ export function Cleanup({association,repo, job, onChange, visible, onStart }) {
       {review ? <>
         <p className="review-path">{repo.path}</p>
         <p className="danger-note">{remote?'所列远端分支将从服务器删除。':'远端分支全部保留。'}{chosen.some(c=>c.local?.worktree)?'所列工作树目录会被移除。':''}删除前将逐项复核。</p>
-        {chosen.map(c=><div key={c.id} className="candidate"><strong>{c.name}</strong><p>{scope(c,remote)}</p>{c.local?.worktree && <code>{c.local.worktree}</code>}</div>)}
+        {chosen.map(c=><div key={c.id} className="candidate"><strong>{c.name}</strong><p>{scope(c,remote)}</p>{!!c.local?.upstream?.ahead && <p>已合入 {cleanup.base}，但领先上游 {c.local.upstream.remote}/{c.local.upstream.ref.replace(/^refs\/heads\//,'')} {c.local.upstream.ahead} 个提交。执行前会重新查询远端并核对引用。</p>}{c.local?.worktree && <code>{c.local.worktree}</code>}</div>)}
       </> : <>
         {mode!=='merged' && <p className="cleanup-note">{mode==='review'?'以下线索不能证明已合并，仅供人工复核。':'这些分支和工作树不会进入删除队列。'}</p>}
         {!rows.length && !cleanup.scanning && !cleanup.error && <p className="cleanup-empty">{cleanup.scannedAt?'此分类暂无记录。':'点击扫描检查当前仓库，无需启用定时任务。'}</p>}
