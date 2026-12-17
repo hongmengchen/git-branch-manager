@@ -17,8 +17,10 @@ const branches=['main',...candidates.map(c=>c.name)].map((name,i)=>({name,local:
 const current={name:candidates[1].name,label:'移除工作树',worktree:candidates[1].local.worktree,cwd:folder,command:'git -C "C:/demo/design-system" worktree remove -- "C:/demo/worktrees/navigation"',started:Date.now()}
 const task={id:'job',repo:folder,started:Date.now(),total:2,processed:1,done:1,failed:0,current}
 const items=[{name:candidates[0].name,status:'done',steps:[]},{name:current.name,status:'running',steps:[current]}]
-let confirmed,copied,retried
+let confirmed,copied,retried,openedRequest
 ipcMain.handle('plugin',(event,method,...args)=>{
+ if(method==='review-requests')return [{name:'origin',host:'github.com',project:'example/demo',provider:'github',items:[{id:7,title:'Review feature',state:'open',author:'alice',source:'feature',target:'main'},{id:8,title:'Merged change',state:'merged',author:'bob',source:'fix',target:'main'}]},{name:'mirror',items:[],error:'认证失败或权限不足'}]
+ if(method==='open-review-request'){openedRequest=args;return}
  if(method==='cleanup-refresh'){retried=args;return}
  if(method==='changes')return []
  if(method==='initial')return {config:{repos:[repo]},state:{jobs:{[folder]:{cleanup}},history:[],tasks:[]}}
@@ -47,6 +49,14 @@ app.whenReady().then(async()=>{
   fs.writeFileSync(process.env.BRANCH_PREVIEW.replace('.png',tag+'.png'),(await wc.capturePage()).resize({width:1000}).toPNG())
  }
  await win.loadFile(path.resolve(__dirname,'../bundled/git-branch-manager/dist/index.html'))
+ await click('.page-nav button:nth-child(3)')
+ await wait("document.querySelector('.request-panel')?.innerText.includes('Review feature')")
+ assert(await js("document.querySelector('.request-panel').innerText.includes('认证失败')"))
+ assert(!await js("document.querySelector('.request-panel').innerText.includes('Merged change')"))
+ await click('.request-link')
+ assert.deepEqual(openedRequest,[folder,'origin',7])
+ await js("document.querySelector('#request-state').value='all';document.querySelector('#request-state').dispatchEvent(new Event('change',{bubbles:true}))")
+ await wait("document.querySelector('.request-panel')?.innerText.includes('Merged change')")
  await click('.page-nav button:nth-child(2)')
  await click('.cleanup-modes button:nth-child(2)')
  await wait("document.body.innerText.includes('squash')")

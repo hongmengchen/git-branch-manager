@@ -1,7 +1,7 @@
 {
   "id": "git-branch-manager",
   "name": "Git Branch Manager",
-  "version": "1.4.4",
+  "version": "1.5.0",
   "description": "分支、同步和工作区变更",
   "engines": {
     "harnessDesk": "^1.0.0"
@@ -23,6 +23,8 @@
     "inspect",
     "branches",
     "open-branch",
+    "review-requests",
+    "open-review-request",
     "cleanup-toggle",
     "cleanup-refresh",
     "cleanup-confirm",

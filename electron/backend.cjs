@@ -11,6 +11,7 @@ const { assertNoLegacySync } = require('./legacy-sync.cjs')
 const { listBranches } = require('./branches.cjs')
 const { createBranchIndex } = require('./branch-index.cjs')
 const { branchUrl } = require('./branch-url.cjs')
+const {parseRemote,listRemote,requestUrl}=require('./review-requests.cjs')
 const { failureLog, scanCleanup, diagnostic, parseWorktrees, identity } = require('./cleanup.cjs')
 const { createTasks } = require('./cleanup-tasks.cjs')
 const { randomUUID } = require('node:crypto')
@@ -117,6 +118,30 @@ exports.start = async ({ handle, emit, dir, cache, legacy }) => {
     const url = branchUrl(await git(repo.path, ['remote', 'get-url', '--', remote]), name)
     if (!url) throw new Error('暂不支持此远程仓库的网站链接（支持 GitHub 和 GitLab.com）。')
     await native("external",url)
+  })
+  async function remoteInfo(repo,name){
+    if(typeof name!=='string'||!name||name.startsWith('-'))throw Error('无效的远程名称。')
+    const remotes=(await git(repo.path,['remote'])).split(/\r?\n/).filter(Boolean)
+    if(!remotes.includes(name))throw Error('远程仓库不存在。')
+    return parseRemote(await git(repo.path,['remote','get-url','--',name]))
+  }
+  handle('review-requests',async (_,folder)=>{
+    const repo=getRepo(folder)
+    const names=(await git(repo.path,['remote'])).split(/\r?\n/).filter(Boolean)
+    return Promise.all(names.map(async name=>{
+      try{
+        const remote=await remoteInfo(repo,name)
+        if(!remote)return {name,error:'不支持此远程地址。',items:[]}
+        const result=await listRemote(remote)
+        return {name,provider:remote.provider,host:remote.host,project:remote.project,...result}
+      }catch{return {name,error:'无法读取此远程地址。',items:[]}}
+    }))
+  })
+  handle('open-review-request',async (native,folder,name,id)=>{
+    const remote=await remoteInfo(getRepo(folder),name)
+    const url=remote&&requestUrl(remote,id)
+    if(!url)throw Error('无效的合并请求。')
+    await native('external',url)
   })
   const snapshots=new WeakMap()
   async function refreshCleanup(repo,retry) {
