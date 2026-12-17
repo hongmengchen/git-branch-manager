@@ -14,6 +14,7 @@ self.MonacoEnvironment = { getWorker: () => new EditorWorker() }
 loader.config({ monaco })
 import { api } from './api.js'
 import { Cleanup, TaskDock, TaskDrawer } from './cleanup.jsx'
+import { ReviewRequests } from './review-requests.jsx'
 const canSelectFile = file => !/[RCUD]/.test(file.status) && !['AA', 'DD'].includes(file.status)
 function PdfPreview({ base64 }) {
   const canvas = useRef(null)
@@ -195,9 +196,10 @@ function App() {
         {error && <div role="alert" className="error">{error}</div>}
       </div> : <>
       <header><div className="breadcrumb"><FolderGit2 size={17}/><strong title={config.path}>{name}</strong></div></header>
-      <nav className="page-nav" aria-label="仓库页面"><button aria-current={page === 'sync' ? 'page' : undefined} onClick={() => setPage('sync')}>同步概览</button><button aria-current={page === 'branches' ? 'page' : undefined} disabled={!config.path} onClick={() => setPage('branches')}>分支</button><button aria-current={page === 'changes' ? 'page' : undefined} disabled={!config.path} onClick={() => setPage('changes')}>工作区变更</button></nav>
+      <nav className="page-nav" aria-label="仓库页面"><button aria-current={page === 'sync' ? 'page' : undefined} onClick={() => setPage('sync')}>同步概览</button><button aria-current={page === 'branches' ? 'page' : undefined} disabled={!config.path} onClick={() => setPage('branches')}>分支</button><button aria-current={page === 'requests' ? 'page' : undefined} disabled={!config.path} onClick={() => setPage('requests')}>合并请求</button><button aria-current={page === 'changes' ? 'page' : undefined} disabled={!config.path} onClick={() => setPage('changes')}>工作区变更</button></nav>
       <div className={'content-scroll' + (page === 'branches' && config.path ? ' branch-content-scroll' : '')}><div className={'content' + (page === 'branches' && config.path ? ' branch-content' : '')}>
         {page !== 'branches' || !config.path ? <>
+        {page==='requests' && config.path && <ReviewRequests key={config.path} folder={config.path}/>}
         {page==='sync' && <section className="panel repository"><div className="section-top"><h2>同步设置</h2><span className={'pill ' + (job.running ? 'on' : '')}><span className="dot"/>{job.running ? '运行中' : '未启动'}</span></div>
           <label>当前仓库</label><div className="repo-select"><div className="folder-icon"><FolderGit2 size={21}/></div><div className="repo-text"><strong>{name || '添加一个本地仓库'}</strong><span title={config.path}>{config.path || '从左侧添加 Git 仓库'}</span></div>{config.path && <button className="secondary" disabled={locked} onClick={remove}>移除</button>}</div>
           <div className="fields"><div><label htmlFor="branch">目标分支</label><div className="select-wrap"><GitBranch size={16}/><select id="branch" disabled={!config.path || locked} value={config.branch} onChange={e => save({...config, branch:e.target.value})}>{branches.length === 0 && <option value="">选择仓库后显示</option>}{branches.map(b => <option key={b} value={b}>{b}</option>)}</select><ChevronDown size={15}/></div></div><div><label htmlFor="interval">检查间隔</label><div className="select-wrap"><Clock3 size={16}/><select id="interval" disabled={!config.path || locked} value={config.minutes} onChange={e => save({...config, minutes:Number(e.target.value)})}>{[1,5,15,30,60,120,360,720,1440].map(n => <option value={n} key={n}>{n < 60 ? `${n} 分钟` : `${n/60} 小时`}</option>)}</select><ChevronDown size={15}/></div></div></div>

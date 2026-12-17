@@ -1,6 +1,7 @@
 export const api = {
   initial: () => window.desk.invoke('initial'), choose: () => window.desk.invoke('choose'), inspect: path => window.desk.invoke('inspect', path),
   branches: (path, base, force) => window.desk.invoke('branches', path, base, force), openBranch: (path, remote, name) => window.desk.invoke('open-branch', path, remote, name),
+  reviewRequests: path => window.desk.invoke('review-requests',path), openReviewRequest: (path,remote,id) => window.desk.invoke('open-review-request',path,remote,id),
   onBranchIndex: callback => window.desk.on('branch-index', callback),
   cleanupToggle: (path, enabled) => window.desk.invoke('cleanup-toggle', path, enabled), cleanupRefresh: (path, ...remote) => window.desk.invoke('cleanup-refresh', path, ...remote), cleanupConfirm: (path, ids, scanId, remote) => window.desk.invoke('cleanup-confirm', path, ids, scanId, remote),
   tasks: id => window.desk.invoke('cleanup-log', id),
