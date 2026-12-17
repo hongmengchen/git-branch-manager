@@ -1,7 +1,7 @@
 {
   "id": "git-branch-manager",
   "name": "Git Branch Manager",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "分支、同步和工作区变更",
   "engines": {
     "harnessDesk": "^1.0.0"
@@ -44,7 +44,8 @@
     "git.cleanup.preview",
     "git.cleanup.execute",
     "git.cleanup.roots",
-    "cleanup-copy"
+    "cleanup-copy",
+    "open-project"
   ],
   "contributes": {
     "label": "分支",

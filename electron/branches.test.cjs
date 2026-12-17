@@ -24,6 +24,7 @@ test('groups local and multiple remote branches and compares each against the se
   assert.equal(data.base, 'main'); assert.equal(data.branches.length, 3)
   const main = data.branches.find(b => b.name === 'main')
   assert.deepEqual(main.local.comparison, { ahead: 0, behind: 0 }); assert.equal(main.local.current, true)
+  assert.equal(await fs.realpath(main.local.worktree), await fs.realpath(dir))
   const group = data.branches.find(b => b.name === 'feature/中文')
   assert.equal(group.remotes.length, 2); assert.deepEqual(group.local.comparison, { ahead: 1, behind: 1 })
   assert.ok(Number.isFinite(Date.parse(group.local.createdAt)))
