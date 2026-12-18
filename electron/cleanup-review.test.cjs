@@ -141,6 +141,17 @@ test('no guessing from a push footer; remote URLs are redacted',()=>{
   assert(!failure.output.includes('example'))
 })
 
+test('legacy linked-session execution never archives a session or removes a branch',async t=>{
+  const {root,repo,git}=await fixture(t)
+  git('branch','safe')
+  const handlers={}
+  await require('./backend.cjs').start({dir:path.join(root,'cfg'),cache:path.join(root,'cache'),legacy:path.join(root,'missing'),handle:(k,f)=>handlers[k]=f,emit:()=>{}})
+  const plan=await handlers['git.cleanup.preview'](null,repo,'branch:safe')
+  let nativeCalls=0
+  await assert.rejects(handlers['git.cleanup.execute'](async()=>{nativeCalls++;return true},plan.token,[]),/会话不会自动归档/)
+  assert.equal(nativeCalls,0);assert.ok(git('rev-parse','refs/heads/safe'))
+})
+
 test('manual scan independent of scheduling, stale and cancelled approvals do not start a job',async t=>{
   const {root,repo,git}=await fixture(t)
   git('branch','safe')
