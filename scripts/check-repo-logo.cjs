@@ -1,0 +1,82 @@
+const {app,BrowserWindow,ipcMain}=require('electron')
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),os=require('node:os')
+const {execFileSync}=require('node:child_process')
+const {once}=require('node:events')
+const {setTimeout:delay}=require('node:timers/promises')
+const {connect}=require('../runtime/service.cjs')
+const profile=fs.mkdtempSync(path.join(os.tmpdir(),'branch-logo-ui-'))
+app.setPath('userData',profile);app.disableHardwareAcceleration()
+app.on('window-all-closed',()=>{})
+const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII=','base64')
+const first=path.join(profile,'first-repo'),second=path.join(profile,'second-repo')
+for(const repo of [first,second]){
+  fs.mkdirSync(repo,{recursive:true})
+  execFileSync('git',['init','--initial-branch=main',repo],{windowsHide:true,stdio:'ignore'})
+  execFileSync('git',['-C',repo,'-c','user.name=Test','-c','user.email=test@example.org','commit','--allow-empty','-m','initial'],{windowsHide:true,stdio:'ignore'})
+}
+fs.mkdirSync(path.join(first,'assets'))
+fs.writeFileSync(path.join(first,'assets','logo.png'),png)
+const custom=path.join(profile,'custom.svg')
+fs.writeFileSync(custom,'<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><rect width="12" height="12" fill="#456"/></svg>')
+const invalid=path.join(profile,'invalid.svg');fs.writeFileSync(invalid,'<svg><script>alert(1)</script></svg>')
+const dir=path.join(profile,'settings'),cache=path.join(profile,'cache')
+fs.mkdirSync(dir,{recursive:true})
+fs.writeFileSync(path.join(dir,'settings.json'),JSON.stringify({repos:[first,second].map(folder=>({path:folder,branch:'main',minutes:15,enabled:false}))}))
+let choice=custom,wc,service,dialogs=0
+app.whenReady().then(async()=>{
+  const root=path.resolve(__dirname,'../bundled/git-branch-manager')
+  service=await connect({root,manifest:require('../plugin.json'),dir,cache,legacy:path.join(profile,'legacy.json'),
+    worker:path.join(root,'runtime/worker.cjs'),native:async(action,options)=>{
+      assert.equal(action,'directory');assert.deepEqual(options.properties,['openFile']);dialogs++
+      return choice?{canceled:false,filePaths:[choice]}:{canceled:true,filePaths:[]}
+    },event:(name,value)=>wc?.send('tool:'+name,value),failed:message=>console.error(message)})
+  ipcMain.handle('plugin',(_,method,...args)=>service.call(method,...args))
+  const win=new BrowserWindow({width:1100,height:720,show:false,webPreferences:{offscreen:true,backgroundThrottling:false,
+    preload:path.resolve(__dirname,'../runtime/plugin-preload.cjs'),additionalArguments:['--desk-split=248']}})
+  wc=win.webContents
+  const js=code=>wc.executeJavaScript(code)
+  const wait=async code=>{for(let i=0;i<200;i++){if(await js(code))return;await delay(50)}throw Error('Timeout: '+code)}
+  const click=async selector=>{await wait('!!document.querySelector('+JSON.stringify(selector)+')');await js('document.querySelector('+JSON.stringify(selector)+').click()')}
+  await win.loadFile(path.join(root,'dist/index.html'))
+  await wait("document.querySelectorAll('.repo-tab').length===2")
+  await wait("document.querySelector('.repo-tab img')?.naturalWidth>0 && document.querySelector('header .repo-logo')?.naturalWidth>0")
+  assert(await js("!!document.querySelector('.repo-tab:nth-child(2) svg')"),'repository without logo retains its folder icon')
+  await click('.repo-tab:nth-child(2)')
+  await wait("document.querySelector('.repo-logo-actions')?.textContent.includes('默认图标')")
+  await click('.repo-logo-actions button')
+  await wait("document.querySelector('.repo-tab:nth-child(2) img')?.naturalWidth>0 && document.querySelector('.repo-logo-actions').textContent.includes('自定义 Logo')")
+  assert(await js("document.querySelector('.folder-icon img')?.naturalWidth>0"))
+  if(process.env.BRANCH_LOGO_PREVIEW)fs.writeFileSync(process.env.BRANCH_LOGO_PREVIEW,(await wc.capturePage()).toPNG())
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir,'settings.json'))).repos[1].logoPath,custom)
+  choice=invalid;await click('.repo-logo-actions button')
+  await wait("document.querySelector('.error')?.textContent.includes('格式无效')")
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir,'settings.json'))).repos[1].logoPath,custom)
+  assert(await js("document.querySelector('.repo-tab:nth-child(2) img')?.naturalWidth>0"),'invalid replacement keeps the previous logo')
+  await click('.repo-tab:first-child')
+  await wait("document.querySelector('.repo-logo-actions')?.textContent.includes('已自动识别')")
+  await click('.repo-tab:nth-child(2)')
+  await click('.repo-logo-actions button:nth-child(2)')
+  await wait("!!document.querySelector('.repo-tab:nth-child(2) svg') && document.querySelector('.repo-logo-actions').textContent.includes('默认图标')")
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir,'settings.json'))).repos[1].logoPath,undefined)
+  choice=null
+  const beforeCancel=dialogs
+  await click('.repo-logo-actions button')
+  for(let i=0;i<100&&dialogs===beforeCancel;i++)await delay(20)
+  assert.equal(dialogs,beforeCancel+1)
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir,'settings.json'))).repos[1].logoPath,undefined)
+  choice=custom;await click('.repo-logo-actions button')
+  await wait("document.querySelector('.repo-tab:nth-child(2) img')?.naturalWidth>0")
+  fs.unlinkSync(custom)
+  const reloaded=once(wc,'did-finish-load');wc.reload();await reloaded
+  await wait("document.querySelectorAll('.repo-tab').length===2")
+  await click('.repo-tab:nth-child(2)')
+  await wait("document.querySelector('.repo-logo-actions')?.textContent.includes('自定义 Logo 不可用')")
+  assert(await js("!!document.querySelector('.repo-tab:nth-child(2) svg')"),'missing custom logo falls back')
+  win.setSize(850,590)
+  assert(await js("document.querySelector('.repo-select').scrollWidth<=document.querySelector('.repo-select').clientWidth"))
+  win.destroy()
+  for(let i=0;i<100&&service.pending.size;i++)await delay(20)
+  service.close();await delay(500)
+  console.log('Repository logos: automatic discovery, file chooser, per-repository persistence, reset and fallback passed')
+  app.exit(0)
+}).catch(error=>{console.error(error);service?.close();app.exit(1)})

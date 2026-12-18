@@ -15,6 +15,7 @@ const {parseRemote,listRemote,requestUrl}=require('./review-requests.cjs')
 const { failureLog, scanCleanup, diagnostic, parseWorktrees, identity } = require('./cleanup.cjs')
 const { createTasks } = require('./cleanup-tasks.cjs')
 const {scanProjects,planCleanup,validateSelection}=require('./cleanup-plan.cjs')
+const {readLogo,repoLogo}=require('./repo-logo.cjs')
 const { randomUUID } = require('node:crypto')
 
 const exec = promisify(execFile)
@@ -82,6 +83,21 @@ exports.start = async ({ handle, emit, dir, cache, legacy }) => {
     return { repo, branches: info.branches, config }
   }
   handle('choose',choose)
+  handle('repo-logos',async()=>Promise.all(config.repos.map(repoLogo)))
+  handle('choose-repo-logo',async(native,folder)=>{
+    const repo=getRepo(folder)
+    const result=await native('directory',{title:'选择仓库 Logo',defaultPath:repo.path,properties:['openFile'],
+      filters:[{name:'图片',extensions:['svg','png','webp','jpg','jpeg','gif','ico']}]})
+    if(result.canceled)return false
+    const file=result.filePaths?.[0]
+    try{await readLogo(file)}catch(error){throw Error(error.code?'无法读取所选 Logo。':error.message)}
+    getRepo(folder).logoPath=file
+    await save();notify();return true
+  })
+  handle('reset-repo-logo',async(_,folder)=>{
+    delete getRepo(folder).logoPath
+    await save();notify()
+  })
   handle('terminal-add',(_,folder)=>choose(async()=>({filePaths:[path.resolve(folder)]})))
   handle('terminal-query',async (_,folder,kind)=>{
     const info=await inspect(path.resolve(folder))
