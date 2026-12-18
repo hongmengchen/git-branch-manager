@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/icon.png" width="88" height="88" alt="Git Branch Manager Logo">
+  <img src="assets/icon.svg" width="88" height="88" alt="Git Branch Manager Logo">
 </p>
 
 <h1 align="center">Git Branch Manager</h1>
@@ -16,10 +16,9 @@
   <a href="https://github.com/hongmengchen/git-branch-manager/releases/latest"><strong>下载 Windows x64 安装包</strong></a> · <a href="https://github.com/hongmengchen/harness-desk">在 Harness Desk 中使用</a> · <a href="https://github.com/hongmengchen/git-branch-manager/issues/new/choose">反馈问题</a> · <a href="CONTRIBUTING.md">参与贡献</a>
 </p>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/preview-dark.png">
-  <img src="docs/preview.png" width="100%" alt="Git Branch Manager · 仓库列表、目标分支与同步状态（示例数据）">
-</picture>
+![Git Branch Manager 分支与清理建议](docs/screenshot.png)
+
+*当前界面截图，展示隔离的示例数据。* · [品牌资产](docs/brand/README.md)
 
 ## 终端和脚本
 
