@@ -17,7 +17,7 @@ const branches=['main',...candidates.map(c=>c.name)].map((name,i)=>({name,local:
 const current={name:candidates[1].name,label:'移除工作树',worktree:candidates[1].local.worktree,cwd:folder,command:'git -C "C:/demo/design-system" worktree remove -- "C:/demo/worktrees/navigation"',started:Date.now()}
 const task={id:'job',repo:folder,started:Date.now(),total:2,processed:1,done:1,failed:0,current}
 const items=[{name:candidates[0].name,status:'done',steps:[]},{name:current.name,status:'running',steps:[current]}]
-let confirmed,copied,retried,openedRequest,openedProject
+let confirmed,copied,retried,openedRequest,openedProject,batchPlanArgs,batchExecuteArgs,copiedReport
 ipcMain.handle('plugin',(event,method,...args)=>{
  if(method==='review-requests')return [{name:'origin',host:'github.com',project:'example/demo',provider:'github',items:[{id:7,title:'Review feature',state:'open',author:'alice',source:'feature',target:'main'},{id:8,title:'Merged change',state:'merged',author:'bob',source:'fix',target:'main'}]},{name:'mirror',items:[],error:'认证失败或权限不足'}]
  if(method==='open-project'){openedProject=args;return}
@@ -33,6 +33,18 @@ ipcMain.handle('plugin',(event,method,...args)=>{
    return task.id
  }
  if(method==='cleanup-copy'){copied=args;return}
+ if(method==='cleanup-plan-v2'){
+   batchPlanArgs=args
+   return {scope:args[2],discovery:{truncated:false,errors:[]},independentClones:[{remote:'example/demo',reason:'尚需比较',paths:[folder,'C:\\demo\\copy'],comparisons:[{path:folder,checkoutType:'independent-clone',changedRefs:[],stash:{count:0},hooks:{status:'known',files:[]},config:{status:'known',keys:[]},worktreeCount:1,worktrees:[]}]}],
+     projects:[{path:folder,status:'known',defaultBranch:'main',baseOid:'abc123',remoteChecks:[],pullRequests:{status:'known',items:[]},worktrees:[]}],
+     candidates:[{id:'one',project:folder,name:'merged',scope:args[2],referenceOid:'abc123',baseOid:'abc123',recommendation:'已合并',blockers:[],risk:[],steps:[{kind:'local'},{kind:'remote',remote:'origin'}]},{id:'two',project:folder,name:'busy',scope:args[2],referenceOid:'def456',baseOid:'abc123',recommendation:'占用',blockers:['工作树占用'],risk:[],steps:[{kind:'local'}]}]}
+ }
+ if(method==='cleanup-execute-v2'){
+   batchExecuteArgs=args
+   event.sender.send('tool:cleanup-progress',{items:[{id:'batch',repo:'跨仓库清理',started:Date.now(),ended:Date.now(),total:1,processed:1,done:1,failed:0,skipped:0,remote:true}]})
+   return {taskId:'batch'}
+ }
+ if(method==='cleanup-report-copy'){copiedReport=args;return}
  if(method==='cleanup-log')return {...task,items}
  return null
 })
@@ -62,6 +74,22 @@ app.whenReady().then(async()=>{
  await js("document.querySelector('#request-state').value='all';document.querySelector('#request-state').dispatchEvent(new Event('change',{bubbles:true}))")
  await wait("document.querySelector('.request-panel')?.innerText.includes('Merged change')")
  await click('.page-nav button:nth-child(2)')
+ await click('.branches-heading-actions button:first-child')
+ await wait("!!document.querySelector('[aria-label=\"跨仓库清理审查\"]')")
+ await js("(()=>{const s=document.querySelector('.multi-cleanup select');s.value='both';s.dispatchEvent(new Event('change',{bubbles:true}))})()")
+ await click('.multi-cleanup fieldset .primary')
+ await wait("document.querySelector('.multi-repo')?.innerText.includes('merged')")
+ assert.deepEqual(batchPlanArgs,[[folder],{roots:[],depth:3,prs:true},'both'])
+ assert(await js("document.querySelectorAll('.multi-candidate input')[1].disabled"),'occupied branches cannot be selected')
+ await click('.multi-candidate input')
+ assert(await js("document.querySelector('.multi-cleanup footer button').disabled"),'remote choice is mandatory')
+ await click('.multi-cleanup footer input')
+ await click('.multi-cleanup footer button')
+ await wait("document.querySelector('.task-drawer')?.innerText.includes('清理任务')")
+ assert.equal(batchExecuteArgs[1].scope,'both');assert.deepEqual(batchExecuteArgs[1].remotes,['origin']);assert.deepEqual(batchExecuteArgs[1].ids,['one'])
+ await click('.task-title button:nth-of-type(1)')
+ assert.deepEqual(copiedReport,['batch'])
+ await click('.task-title button:last-child')
  await wait("!!document.querySelector('.branch-group-title .open-project')")
  await click('.branch-group-title .open-project summary')
  await click('.branch-group-title .open-project button:nth-child(3)')
@@ -83,13 +111,14 @@ app.whenReady().then(async()=>{
  await click('.remote-status summary')
  await wait("document.querySelector('.remote-status')?.innerText.includes('old-feature')")
  send(cleanup)
+ assert(await js("document.querySelectorAll('.candidate input')[1].disabled"),'unknown worktree activity remains protected')
  await click('.candidate:nth-child(1) input')
- await click('.candidate:nth-child(2) input')
+ await click('.candidate:nth-child(3) input')
  await preview('-list')
  await click('.cleanup-actions .primary')
  await wait("document.body.innerText.includes('确认范围')")
  await click('.cleanup-actions .primary')
- assert.deepEqual(confirmed,[folder,candidates.slice(0,2).map(c=>c.id),'scan1',false])
+ assert.deepEqual(confirmed,[folder,[candidates[0].id,candidates[2].id],'scan1',false])
  await wait("document.querySelector('.task-now')?.innerText.includes('worktree remove')")
  await preview('')
  await click('.task-title button')

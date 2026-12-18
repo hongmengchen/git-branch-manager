@@ -14,6 +14,7 @@ const { branchUrl } = require('./branch-url.cjs')
 const {parseRemote,listRemote,requestUrl}=require('./review-requests.cjs')
 const { failureLog, scanCleanup, diagnostic, parseWorktrees, identity } = require('./cleanup.cjs')
 const { createTasks } = require('./cleanup-tasks.cjs')
+const {scanProjects,planCleanup,validateSelection}=require('./cleanup-plan.cjs')
 const { randomUUID } = require('node:crypto')
 
 const exec = promisify(execFile)
@@ -246,7 +247,7 @@ exports.start = async ({ handle, emit, dir, cache, legacy }) => {
         if(answer?.response!==1)throw Error('已取消，本次未删除 Git 资源')
       }
       await confirm('确认清理以下 Git 资源？移除目录后不保证可恢复。',[c.name,c.local?.worktree,c.local?.oid,c.local?.upstream?.ahead && `已合入目标分支，领先上游 ${c.local.upstream.ahead} 个提交，删除前将重新核实。`,...remotes.map(r=>r+'/'+c.name)])
-      if(remotes.length)await confirm('单独确认删除以下远端分支',remotes.map(r=>r+'/'+c.name))
+      if(remotes.length)await confirm('单独确认删除以下远端分支。本地先执行；远端失败时不会自动撤销本地步骤。',remotes.map(r=>r+'/'+c.name))
       const recheck=async()=>{
         const next=await preview(p.main,c.id)
         if(next.common!==p.common||identity(next.candidate)!==identity(c))throw Error('分支或工作树已变化，请重新审查')
@@ -279,6 +280,74 @@ exports.start = async ({ handle, emit, dir, cache, legacy }) => {
     try { return await scanCleanup(info.root,repo?.branch || info.defaultBranch) }
     catch(e) { throw Error((e.failure || diagnostic(e)).output) }
   })
+  async function cleanupProtection(){
+    const protectedBranches={},protectedByCommon={},unresolvedManaged=[]
+    for(const repo of config.repos){
+      const key=projectKey(repo.path)
+      protectedBranches[key]=[repo.branch].filter(Boolean)
+      try{
+        const common=projectKey(await git(repo.path,['rev-parse','--path-format=absolute','--git-common-dir']))
+        protectedByCommon[common]=[...new Set([...(protectedByCommon[common]||[]),repo.branch].filter(Boolean))]
+      }catch{unresolvedManaged.push(repo.path)}
+    }
+    return {protectedBranches,protectedByCommon,unresolvedManaged}
+  }
+  async function batchScan(projects,options={}){
+    if(!Array.isArray(projects)||projects.length>128||!Array.isArray(options.roots||[])||(options.roots||[]).length>16||
+      typeof (options.prs??false)!=='boolean')throw Error('项目或扫描范围无效')
+    const guard=await cleanupProtection()
+    const scan=await scanProjects(projects,{...options,...guard})
+    if(guard.unresolvedManaged.length){
+      scan.warnings=['无法核实部分已关注仓库的关联：'+guard.unresolvedManaged.join('、')]
+      for(const repo of scan.projects)for(const branch of repo.branches||[]){branch.state='unknown';branch.blockers.push('无法确认已关注仓库是否存在关联')}
+    }
+    return scan
+  }
+  handle('cleanup-scan-v2',(_,projects,options)=>batchScan(projects,options))
+  handle('cleanup-plan-v2',async(_,projects,options,scope)=>planCleanup(await batchScan(projects,options),scope))
+  handle('cleanup-execute-v2',async(native,plan,options={})=>{
+    const selected=validateSelection(plan,options)
+    if(selected.some(c=>!Array.isArray(c.blockers)||c.blockers.length))throw Error('包含不可执行或未经完整审查的候选。')
+    const guard=await cleanupProtection()
+    if(guard.unresolvedManaged.length)throw Error('无法核实已关注仓库是否关联，请修复后重新审查。')
+    const selectedCommons=new Set()
+    for(const c of selected)selectedCommons.add(projectKey(await git(c.project,['rev-parse','--path-format=absolute','--git-common-dir'])))
+    const affected=[...new Set(selected.map(c=>c.project))].map(folder=>config.repos.find(r=>projectKey(r.path)===projectKey(folder))||{path:folder,branch:''})
+    for(const repo of config.repos){
+      try{const common=projectKey(await git(repo.path,['rev-parse','--path-format=absolute','--git-common-dir']));if(selectedCommons.has(common)&&!affected.includes(repo))affected.push(repo)}catch{}
+    }
+    const locks=[...new Set(affected.map(getJob))]
+    if(locks.some(job=>job.busy||job.pending||job.running))throw Error('关联仓库正在同步或检查，请先停止并重新审查。')
+    for(const job of locks)job.busy=true
+    notify()
+    let background=false
+    const release=()=>{for(const job of locks)job.busy=false;for(const repo of affected)if(!config.repos.includes(repo))jobs.delete(repo.path);notify()}
+    try{
+      const detail=selected.map(c=>[c.project,c.name,'基准 '+c.baseOid,...c.steps.filter(s=>s.kind!=='remote'||options.remotes.includes(s.remote)).map(s=>s.kind+' '+(s.ref||s.path||'')+(s.remote?' · '+s.remote:''))].join('\n')).join('\n\n')
+      const answer=await native('confirm',{type:'warning',title:'审查跨仓库清理',
+        message:'确认执行所选清理计划？执行前会逐项重新核对。',detail:require('./cleanup.cjs').redact(detail),
+        buttons:['取消','确认清理'],defaultId:0,cancelId:0,noLink:true})
+      if(answer?.response!==1)throw Error('已取消，本次未删除 Git 资源。')
+      if(options.scope!=='local'){
+        const remote=await native('confirm',{type:'warning',title:'确认远端删除',
+          message:'确认删除所选远端分支？本地步骤先执行，远端失败时本地步骤不会自动撤销。',
+          detail:options.remotes.join('、'),buttons:['取消','确认删除远端'],defaultId:0,cancelId:0,noLink:true})
+        if(remote?.response!==1)throw Error('已取消，本次未删除 Git 资源。')
+      }
+      const started=tasks.startPlan(plan,{ids:options.ids,scope:options.scope,remotes:options.remotes||[],...guard})
+      if(options.background===true){
+        background=true
+        started.done.catch(()=>{}).finally(release)
+        return {taskId:started.id}
+      }
+      return await started.done
+    }finally{if(!background)release()}
+  })
+  handle('cleanup-report-copy',(native,id)=>{
+    const task=tasks.get(id)
+    if(!task||!task.ended)throw Error('任务尚未完成或记录不存在。')
+    return native('copy',require('./cleanup.cjs').redact(JSON.stringify(task,null,2)))
+  })
   handle('cleanup-confirm', async (native, folder, ids, scanId, remote=false) => {
     const repo=getRepo(folder), job=getJob(repo)
     const available=job.cleanup?.candidates || []
@@ -287,7 +356,7 @@ exports.start = async ({ handle, emit, dir, cache, legacy }) => {
       throw Error('仓库忙或候选已更新，请重新审查。')
     }
     const candidates=ids.map(id=>available.find(item=>item.id===id))
-    if (candidates.some(c=>!c || c.readOnly || job.cleanup.unavailable || (!remote && !c.local))) throw Error('清理范围已变化，请重新审查。')
+    if (candidates.some(c=>!c || c.readOnly || c.local?.worktree || job.cleanup.unavailable || (!remote && !c.local))) throw Error('清理范围已变化或工作树活动状态未知，请重新审查。')
     job.busy=true
     notify()
     try {
@@ -295,7 +364,7 @@ exports.start = async ({ handle, emit, dir, cache, legacy }) => {
         ...(remote ? c.remotes.map(r=>'远端 '+r.remote+'/'+c.name) : [])].filter(Boolean).join('  ·  ')).join('\n')
       const result=await native('confirm',{ type:'warning',title:'确认清理',
         message:`确认删除 ${ids.length} 项？${remote?'包含所列远端分支。':'不会删除远端分支。'}`,
-        detail:folder+'\n\n'+detail+'\n\n执行前会重新检查。删除工作树会移除目录，清理结果不保证可恢复。',
+          detail:folder+'\n\n'+detail+'\n\n执行前会重新检查。删除工作树会移除目录，清理结果不保证可恢复。'+(remote?'本地步骤先执行，远端失败时不会自动撤销本地步骤。':''),
         buttons:['取消','确认删除'],defaultId:0,cancelId:0,noLink:true })
       if (result.response!==1) {job.busy=false;notify();return false}
       tasks.run(repo,candidates,remote).then(result=>{

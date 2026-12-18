@@ -5,8 +5,8 @@ import './cleanup.css'
 
 const leaf = path => path?.split(/[\\/]/).filter(Boolean).at(-1) || path
 const time = ms => new Date(ms).toLocaleTimeString('zh-CN', {hour12:false})
-const status = {waiting:'排队中', running:'进行中', done:'已完成', failed:'失败', interrupted:'状态待核对'}
-const summary = t => t.interrupted ? '已中断' : !t.ended ? '清理中' : t.failed ? t.failed+' 项失败' : '清理完成'
+const status = {waiting:'排队中', running:'进行中', done:'已完成', failed:'失败', skipped:'已跳过', interrupted:'状态待核对'}
+const summary = t => t.interrupted ? '已中断' : !t.ended ? '清理中' : t.failed ? t.failed+' 项失败' : t.skipped ? t.skipped+' 项已跳过' : '清理完成'
 const percent = task => Math.round(100 * task.processed / task.total)
 const scope = (item,remote) => [
   item.local && !item.detached && '本地分支',item.local?.worktree && '工作树',
@@ -52,7 +52,7 @@ export function Cleanup({association,repo, job, onChange, visible, onStart }) {
   const cleanup=job.cleanup || {}
   const busy=!!job.busy
   const candidates=cleanup.candidates || []
-  const options=candidates.filter(c=>!cleanup.unavailable && !c.readOnly && (remote || c.local))
+  const options=candidates.filter(c=>!cleanup.unavailable && !c.readOnly && !c.local?.worktree && (remote || c.local))
   const chosen=options.filter(c=>selected.includes(c.id))
   const rows=mode==='merged'?[...candidates]:cleanup[mode] || []
   if (mode==='merged' && sort!=='rank') rows.sort((a,b)=>(sort==='desc'?1:-1)*(b.recommendation.behind-a.recommendation.behind))
@@ -92,17 +92,18 @@ export function Cleanup({association,repo, job, onChange, visible, onStart }) {
       {cleanup.scanning && <div className="scan-line" role="status"><RefreshCw className="spin" size={14}/> 正在检查引用与工作树…</div>}
       {review ? <>
         <p className="review-path">{repo.path}</p>
-        <p className="danger-note">{remote?'所列远端分支将从服务器删除。':'远端分支全部保留。'}{chosen.some(c=>c.local?.worktree)?'所列工作树目录会被移除。':''}删除前将逐项复核。</p>
+        <p className="danger-note">{remote?'所列远端分支将从服务器删除，本地步骤先执行；远端被拒绝时不会自动撤销本地步骤。':'远端分支全部保留。'}{chosen.some(c=>c.local?.worktree)?'所列工作树目录会被移除。':''}删除前将逐项复核。</p>
         {chosen.map(c=><div key={c.id} className="candidate"><strong>{c.name}</strong><p>{scope(c,remote)}</p>{!!c.local?.upstream?.ahead && <p>已合入 {cleanup.base}，但领先上游 {c.local.upstream.remote}/{c.local.upstream.ref.replace(/^refs\/heads\//,'')} {c.local.upstream.ahead} 个提交。执行前会重新查询远端并核对引用。</p>}{c.local?.worktree && <code>{c.local.worktree}</code>}</div>)}
       </> : <>
         {mode!=='merged' && <p className="cleanup-note">{mode==='review'?'以下线索不能证明已合并，仅供人工复核。':'这些分支和工作树不会进入删除队列。'}</p>}
         {!rows.length && !cleanup.scanning && !cleanup.error && <p className="cleanup-empty">{cleanup.scannedAt?'此分类暂无记录。':'点击扫描检查当前仓库，无需启用定时任务。'}</p>}
         {rows.map(c=>mode!=='merged'?<div className="candidate" key={c.id}><strong>{c.name}</strong>{!cleanup.unavailable&&!c.readOnly&&association?.(c.id)}<p>{c.reason}</p>{c.worktree && <code>{c.worktree}</code>}</div>:
           <label key={c.id} className="candidate">
-            <input type="checkbox" disabled={busy||cleanup.unavailable||c.readOnly||(!remote&&!c.local)} checked={selected.includes(c.id)}
+            <input type="checkbox" disabled={busy||cleanup.unavailable||c.readOnly||!!c.local?.worktree||(!remote&&!c.local)} checked={selected.includes(c.id)}
               onChange={e=>setSelected(e.target.checked?[...selected,c.id]:selected.filter(id=>id!==c.id))}/>
             <span><strong>{c.name}</strong>{!cleanup.unavailable&&!c.readOnly&&association?.(c.id)}<p>{c.recommendation.reasons.join(' · ')} · 落后 {c.recommendation.behind}</p>
               {c.local?.worktree && <code>{c.local.worktree}</code>}
+              {c.local?.worktree && <small>工作树活动状态未知，默认保留</small>}
               {!!c.remotes.length && <small><Cloud size={12}/> {c.remotes.map(r=>r.remote).join(', ')} · {remote&&!c.readOnly?'将一并删除':'保留远端'}</small>}
             </span>
           </label>)}
@@ -158,7 +159,8 @@ function CopyFailure({id,index}) {
 function TaskItem({item,id,index}) {
   const failure=item.failure
   return <details className="task-item" open={!!failure || item.status==='running'}>
-    <summary><span>{item.name}</span><b data-state={item.status}>{item.completed?.length?'部分完成':status[item.status]}</b></summary>
+    <summary><span>{item.name}</span><b data-state={item.status}>{item.status!=='done'&&item.completed?.length?'部分完成':status[item.status]}</b></summary>
+    {item.repo && <code>{item.repo}</code>}
     {item.worktree && <code>{item.worktree}</code>}
     {failure && <div className="task-error">
       <div className="failure-title"><strong>{failure.hint}</strong><CopyFailure id={id} index={index}/></div>
@@ -177,6 +179,7 @@ export function TaskDrawer({tasks,id,setId,warning}) {
   const task=tasks.find(t=>t.id===id)||tasks[0]
   const [detail,setDetail]=useState(null)
   const [error,setError]=useState('')
+  const [copyStatus,setCopyStatus]=useState('')
   const close=useRef(null)
   useEffect(()=>{
     const previous=document.activeElement
@@ -195,17 +198,17 @@ export function TaskDrawer({tasks,id,setId,warning}) {
   if(!task)return null
   const current=task.current
   return <aside className="task-drawer" aria-label="清理任务详情">
-    <div className="task-title"><h2>清理任务</h2><button ref={close} className="secondary" onClick={()=>setId(null)}>{!task.ended?'转到后台':'关闭'}<X size={14}/></button></div>
+    <div className="task-title"><h2>清理任务</h2><span role="status">{copyStatus}</span>{task.ended&&<button className="secondary" onClick={async()=>{try{await api.cleanupCopyReport(task.id);setCopyStatus('报告已复制')}catch{setCopyStatus('复制失败')}}}>复制报告</button>}<button ref={close} className="secondary" onClick={()=>setId(null)}>{!task.ended?'转到后台':'关闭'}<X size={14}/></button></div>
     <select aria-label="任务记录" value={task.id} onChange={e=>setId(e.target.value)}>{tasks.map(t=><option key={t.id} value={t.id}>{leaf(t.repo)} · {new Date(t.started).toLocaleString('zh-CN',{hour12:false})} · {summary(t)}</option>)}</select>
     <div className="task-main">
       <div className="task-title"><strong role="status">{summary(task)}</strong><b>{task.processed} / {task.total} · {percent(task)}%</b></div>
       <Progress task={task}/>
-      <div className="task-counts"><CheckCircle2 size={14}/>成功 {task.done}<CircleAlert size={14}/>失败 {task.failed}<span>{task.remote?'含远端':'仅本地'}</span></div>
+      <div className="task-counts"><CheckCircle2 size={14}/>成功 {task.done}<CircleAlert size={14}/>失败 {task.failed} · 跳过 {task.skipped||0}<span>{task.remote?'含远端':'仅本地'}</span></div>
       <div className="task-now">
         {current && <strong>{current.label} · {current.name}</strong>}
         <p><FolderGit2 size={14}/>{current?.cwd||task.repo}</p>
         {current?.worktree && <code>工作树 · {current.worktree}</code>}
-        {task.ended && !task.interrupted && <strong>{task.failed?'展开失败项查看原因，重新扫描后再操作。':'所选项目均已处理。'}</strong>}
+        {task.ended && !task.interrupted && <strong>{task.failed||task.skipped?'展开失败或跳过项查看原因，重新扫描后再操作。':'所选项目均已处理。'}</strong>}
         {current?.command && <pre><Terminal size={13}/> {current.command}</pre>}
         {task.interrupted && <p>上次执行中断，未自动重试。请重新扫描确认实际状态。</p>}
       </div>

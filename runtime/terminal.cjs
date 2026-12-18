@@ -6,12 +6,17 @@ const {stdin:input,stdout:output}=process
 const clean=s=>stripVTControlCharacters(String(s)).replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,' ')
 function usage(message){throw Object.assign(Error(message),{code:2})}
 function projectKey(value){let full=path.resolve(value);try{full=require("node:fs").realpathSync.native(full)}catch{};return process.platform==='win32'?full.toLowerCase():full}
-async function service(root,manifest){
+async function service(root,manifest,options={},cmd){
  const base=path.join(os.homedir(),'.config','hmck')
  const data=process.env.LOCALAPPDATA||process.env.XDG_CONFIG_HOME||path.join(os.homedir(),'.config')
  return require('./service.cjs').connect({root,manifest,dir:path.join(base,manifest.id),cache:path.join(data,'hmck',manifest.id),
  legacy:path.join(process.env.APPDATA||data,'Branch Sync','settings.json'),worker:path.join(__dirname,'worker.cjs'),
- native:async()=>{throw Error('请在桌面端确认此操作')},event(){},failed(){}})
+  native:async(action,value)=>{
+   // A CLI cleanup is confirmed by an explicit plan, scope, IDs and --yes.
+   // Other desktop confirmations still require the desktop.
+   if(cmd==='cleanup-execute'&&options.yes&&action==='confirm'&&['审查跨仓库清理','确认远端删除'].includes(value?.title))return {response:1}
+   throw Error('请在桌面端确认此操作')
+  },event(){},failed(){}})
 }
 function screen(api,o){
  if(!input.isTTY||!output.isTTY||o.json)usage('tui requires an interactive terminal')
@@ -99,10 +104,11 @@ function screen(api,o){
 }
 async function main(root,adapter){
  const manifest=require(path.join(root,'plugin.json'))
- const options=Object.fromEntries([...['json','help','version','yes','final'].map(k=>[k,{type:'boolean'}]),...['project','agent','start','end','skill','search','page','limit','id','cursor'].map(k=>[k,{type:'string'}])])
+ const options={...Object.fromEntries([...['json','help','version','yes','final'].map(k=>[k,{type:'boolean'}]),...['project','agent','start','end','skill','search','page','limit','id','cursor'].map(k=>[k,{type:'string'}])]),...(adapter.options||{})}
  let parsed
  try{parsed=parseArgs({options,allowPositionals:true})}catch(e){usage(e.message)}
  const {values:o,positionals:[cmd=adapter.home,...extra]}=parsed
+ adapter.normalizeOptions?.(cmd,o)
  const emit=v=>console.log(o.json?JSON.stringify(v):typeof v==='string'?clean(v):JSON.stringify(v,null,2))
  if(o.version)return emit(o.json?{id:manifest.id,version:manifest.version}:manifest.name+' '+manifest.version)
  if(o.help)return emit(manifest.id+' '+adapter.help+' | tui  [--project DIR] [--json] [--version] [--help]')
@@ -110,17 +116,18 @@ async function main(root,adapter){
  if(o.project)o.project=require("node:fs").realpathSync.native(path.resolve(o.project))
  if(cmd==='tui'&&(o.json||!input.isTTY||!output.isTTY))usage('tui requires an interactive terminal')
  if(['sync','add'].includes(cmd)&&(!o.yes||!o.project))usage('同步需要明确指定 --project PATH --yes')
- const client=await (adapter.connect||service)(root,manifest)
+ const client=await (adapter.connect||service)(root,manifest,o,cmd)
  if(cmd!=='tui')process.once('SIGINT',()=>{client.close();process.exit(130)})
  const api={...adapter,title:manifest.name,query:(name,opts)=>adapter.query(client.call,name,opts)}
  try{
  if(cmd==='tui')process.exitCode=await screen(api,o)
- else emit(await api.query(cmd,o))
+ else {const result=await api.query(cmd,o);emit(result);if(adapter.exitCode){const code=adapter.exitCode(cmd,result);process.exitCode=code;if(code)console.error(o.json?JSON.stringify({code,error:'部分项目未知、被跳过或失败，请查看结果'}):'部分项目未知、被跳过或失败，请查看结果。')}}
  }finally{client.close()}
 }
 exports.run=(root,adapter)=>main(root,adapter).catch(e=>{
  const code=e.code===2?2:1
- console.error(process.argv.includes('--json')?JSON.stringify({error:e.message,code}):clean(e.message))
+ const message=adapter.sanitizeError?adapter.sanitizeError(e.message):clean(e.message)
+ console.error(process.argv.includes('--json')?JSON.stringify({error:message,code}):message)
  process.exitCode=code
 })
 exports.usage=usage

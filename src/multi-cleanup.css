@@ -1,0 +1,17 @@
+.multi-cleanup-backdrop{position:fixed;inset:0;z-index:12;background:#0007;display:flex;justify-content:flex-end}
+.multi-cleanup{width:min(720px,100%);height:100%;display:flex;flex-direction:column;background:var(--panel);color:var(--ink);box-shadow:-12px 0 32px #0003;font-size:13px}
+.multi-cleanup header,.multi-cleanup footer{padding:16px 20px;flex:none;border-bottom:1px solid var(--line)}
+.multi-cleanup header{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}
+.multi-cleanup h2{font-size:17px;margin:0}.multi-cleanup h3{font-size:13px;overflow-wrap:anywhere;margin:14px 0 6px}
+.multi-cleanup p,.multi-cleanup small{color:var(--muted);line-height:1.5;margin:5px 0}
+.multi-cleanup-body{flex:1;min-height:0;overflow:auto;padding:16px 20px}
+.multi-cleanup fieldset{display:flex;flex-wrap:wrap;gap:10px;border:1px solid var(--line);border-radius:8px;padding:12px}
+.multi-cleanup label{display:flex;gap:6px;align-items:center;min-width:0}.multi-cleanup input[type=checkbox]{accent-color:var(--accent)}
+.multi-cleanup input:not([type=checkbox]),.multi-cleanup select{min-width:0;border:1px solid var(--line);border-radius:5px;padding:5px;background:var(--base);color:var(--ink)}
+.multi-projects{width:100%;display:grid;gap:6px;max-height:140px;overflow:auto}.multi-projects span{overflow-wrap:anywhere}
+.multi-repo,.multi-clones{margin-top:16px;padding-top:3px;border-top:1px solid var(--line)}
+.multi-candidate{align-items:flex-start!important;padding:9px 0;border-top:1px solid var(--line)}.multi-candidate input{margin-top:3px}
+.multi-candidate span{display:grid;gap:2px;overflow-wrap:anywhere}.multi-candidate small{margin:0}.multi-candidate code{font-size:11px}
+.multi-candidate .multi-blocked{color:var(--warn)}.multi-cleanup footer{border-bottom:0;border-top:1px solid var(--line);display:flex;gap:12px;align-items:center;justify-content:space-between}
+.multi-cleanup footer label{display:inline-flex;margin-left:10px}.multi-cleanup footer p{font-size:11px}
+.multi-cleanup button:focus-visible,.multi-cleanup input:focus-visible,.multi-cleanup select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
