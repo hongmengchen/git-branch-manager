@@ -69,12 +69,12 @@ test('ranking shares comparisons, treats squash as a hint and protects linked ch
   const before=git('show-ref'),commands=[]
   const scan=await scanCleanup(repo,'main',{report:s=>{if(!s.ended)commands.push(s.command)}})
   assert.equal(scan.candidates[0].name,'gone')
-  assert.equal(scan.candidates.length,14)
-  assert.equal(commands.filter(c=>c.includes('rev-list')).length,3)
+  assert.equal(scan.candidates.length,13)
+  assert.equal(commands.filter(c=>c.includes('rev-list')).length,2)
   assert.match(scan.review.find(c=>c.name==='squashed').reason,/快照/)
-  const detached=scan.candidates.find(c=>c.detached)
+  const detached=scan.blocked.find(c=>c.id.startsWith('worktree:'))
   assert(detached)
-  await assert.rejects(removeCandidate(wt,'main',detached),/变化/)
+  assert.match(detached.reason,/活动状态/)
   const call=async (method,arg)=>{assert.equal(method,'cleanup-review');assert.equal(arg,repo);return scan}
   const report=await cli.query(call,'review',{project:repo,limit:'3'})
   assert.equal(report.readOnly,true)
@@ -84,12 +84,11 @@ test('ranking shares comparisons, treats squash as a hint and protects linked ch
   const entry=await cli.query(call,'review',{project:repo,id:'branch:main'})
   assert.equal(entry.reports[0].items[0].kind,'blocked')
   assert.equal(before,git('show-ref'))
-  t.diagnostic('14 candidates, 3 unique comparisons, top 3 JSON '+Buffer.byteLength(JSON.stringify(report))+' bytes')
-  await removeCandidate(repo,'main',detached)
-  await assert.rejects(fs.stat(wt),{code:'ENOENT'})
+  t.diagnostic('13 candidates; detached worktree protected, top 3 JSON '+Buffer.byteLength(JSON.stringify(report))+' bytes')
+  assert.ok(await fs.stat(wt))
 })
 
-test('server denyDeletes refusal survives restart, local branch preserved; default keeps remote',async t=>{
+test('server denyDeletes refusal records completed local step; default keeps remote',async t=>{
   const {root,repo,remote,git,run}=await fixture(t)
   git('branch','stable');git('push','origin','stable')
   run('-C',remote,'config','receive.denyDeletes','true')
@@ -104,28 +103,24 @@ test('server denyDeletes refusal survives restart, local branch preserved; defau
   assert.equal(item.failure.code,'policy',item.failure.output)
   assert.match(item.failure.output,/remote rejected/)
   assert.match(item.failure.output,/refs\/heads\/stable/)
-  assert.equal(git('rev-parse','stable'),git('rev-parse','main'))
-  await removeCandidate(repo,'main',scan.candidates[0])
+  assert.throws(()=>git('rev-parse','--verify','refs/heads/stable'))
+  assert.deepEqual(item.completed,['删除本地 stable'])
+  git('branch','stable')
+  const refreshed=await scanCleanup(repo,'main')
+  await removeCandidate(repo,'main',refreshed.candidates.find(c=>c.name==='stable'))
   assert.throws(()=>git('rev-parse','--verify','refs/heads/stable'))
   assert.match(git('ls-remote','origin','refs/heads/stable'),/stable/)
 })
 
-test('new ignored files during push stop local cleanup even after remote success',async t=>{
-  const {root,repo,git,wt}=await fixture(t)
+test('clean or dirty linked worktrees never enter the automatic cleanup queue',async t=>{
+  const {repo,git,wt}=await fixture(t)
   git('worktree','add','-b','topic',wt)
   git('push','origin','topic')
-  const {candidates}=await scanCleanup(repo,'main')
-  const tasks=await createTasks(root,()=>{},(dir,branch,candidate,options)=>
-    removeCandidate(dir,branch,candidate,{...options,report(step){
-      options.report(step)
-      if(step.exit===0 && step.command.includes(' push '))require('node:fs').writeFileSync(path.join(wt,'ignored'),'keep')
-    }}))
-  const result=await tasks.run({path:repo,branch:'main'},candidates,true)
-  const item=tasks.get(result.id).items[0]
-  assert.equal(item.failure.code,'changed')
-  assert.deepEqual(item.completed,['删除远端 origin/topic'])
+  assert.match((await scanCleanup(repo,'main')).blocked.find(c=>c.id==='branch:topic').reason,/活动状态/)
+  await fs.writeFile(path.join(wt,'ignored'),'keep')
+  assert.match((await scanCleanup(repo,'main')).blocked.find(c=>c.id==='branch:topic').reason,/忽略/)
   assert.equal(await fs.readFile(path.join(wt,'ignored'),'utf8'),'keep')
-  assert.equal(git('ls-remote','origin','refs/heads/topic'),'')
+  assert.match(git('ls-remote','origin','refs/heads/topic'),/topic/)
 })
 
 test('partial completion and interrupted sessions are never replayed',async t=>{
@@ -144,6 +139,17 @@ test('no guessing from a push footer; remote URLs are redacted',()=>{
   const failure=diagnostic({stderr:"error: failed to push some refs to 'git.example.test:team/repo.git'"})
   assert.equal(failure.code,'unknown')
   assert(!failure.output.includes('example'))
+})
+
+test('legacy linked-session execution never archives a session or removes a branch',async t=>{
+  const {root,repo,git}=await fixture(t)
+  git('branch','safe')
+  const handlers={}
+  await require('./backend.cjs').start({dir:path.join(root,'cfg'),cache:path.join(root,'cache'),legacy:path.join(root,'missing'),handle:(k,f)=>handlers[k]=f,emit:()=>{}})
+  const plan=await handlers['git.cleanup.preview'](null,repo,'branch:safe')
+  let nativeCalls=0
+  await assert.rejects(handlers['git.cleanup.execute'](async()=>{nativeCalls++;return true},plan.token,[]),/会话不会自动归档/)
+  assert.equal(nativeCalls,0);assert.ok(git('rev-parse','refs/heads/safe'))
 })
 
 test('manual scan independent of scheduling, stale and cancelled approvals do not start a job',async t=>{
@@ -170,7 +176,7 @@ test('manual scan independent of scheduling, stale and cancelled approvals do no
   assert.throws(()=>git('rev-parse','--verify','refs/heads/safe'))
 })
 
-test('linked review locks temporary repo, protects edits, limits remote selection and consumes token', async t=>{
+test('linked review preserves worktrees and sessions when activity is unknown', async t=>{
  const {root,repo,wt,git,remote,run}=await fixture(t)
  const methods={}
  await require('./backend.cjs').start({handle:(k,v)=>methods[k]=v,emit:()=>{},dir:path.join(root,'cfg'),cache:path.join(root,'cache'),legacy:path.join(root,'missing')})
@@ -180,20 +186,14 @@ test('linked review locks temporary repo, protects edits, limits remote selectio
  run('clone','--bare',remote,extra)
  git('remote','add','mirror',extra)
  const prepare=()=>methods['git.cleanup.preview'](null,wt)
- const entry=await prepare()
- const execute=(p,callback)=>methods['git.cleanup.execute'](callback,p.token,['origin'])
+ await assert.rejects(prepare(),/活动状态/)
  await fs.writeFile(path.join(wt,'ignored'),'secret')
- await assert.rejects(execute(entry,async()=>({response:1})),/忽略/)
+ await assert.rejects(prepare(),/忽略/)
  await fs.unlink(path.join(wt,'ignored'))
- const next=await prepare()
- const steps=[]
- const result=await execute(next,async(action)=>{steps.push(action);return action==='confirm'?{response:1}:true})
- assert.deepEqual(steps,['confirm','confirm','linked-archive','linked-check'])
- assert.equal(result.done,1)
- assert.equal(git('ls-remote','origin','refs/heads/completed'),'')
+ assert.match(git('ls-remote','origin','refs/heads/completed'),/completed/)
  assert.match(git('ls-remote','mirror','refs/heads/completed'),/completed/)
- assert.equal(git('branch','--list','completed'),'')
- await assert.rejects(execute(next),/范围/)
+ assert.match(git('branch','--list','completed'),/completed/)
+ assert.ok(await fs.stat(wt))
  assert.deepEqual(JSON.parse(await fs.readFile(path.join(root,'cfg','settings.json'))).repos,[])
 })
 
@@ -219,7 +219,7 @@ test('classifies local husky pre-push, upgrades saved failures and copies only s
  assert.throws(()=>failureLog(prior,2))
 })
 
-test('local pre-push typecheck stops deletion before either ref changes',async t=>{
+test('local pre-push rejection records local completion and preserves remote',async t=>{
   const {root,repo,git}=await fixture(t)
   git('branch','topic')
   git('push','origin','topic')
@@ -236,7 +236,8 @@ test('local pre-push typecheck stops deletion before either ref changes',async t
   const item=tasks.get(result.id).items[0]
   assert.equal(item.failure.code,'local-pre-push',item.failure.output)
   assert.match(item.failure.hint,/TS2305/)
-  assert.equal(git('rev-parse','topic'),git('rev-parse','main'))
+  assert.throws(()=>git('rev-parse','--verify','refs/heads/topic'))
+  assert.deepEqual(item.completed,['删除本地 topic'])
   assert.match(git('ls-remote','origin','refs/heads/topic'),/topic/)
 })
 

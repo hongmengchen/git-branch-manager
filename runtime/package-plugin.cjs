@@ -15,6 +15,8 @@ async function build(){
     fs.copyFileSync('sync.ps1',path.join(root,'sync.ps1'))
     const skill='skills/git-branch-review/SKILL.md'
     fs.cpSync(skill,path.join(root,skill))
+    fs.mkdirSync(path.join(root,'docs'),{recursive:true})
+    fs.copyFileSync('docs/cleanup-cli.md',path.join(root,'docs','cleanup-cli.md'))
   }
   if(id==='harness-sessions'){
     const sdk=path.join(root,'electron/sdk.mjs')

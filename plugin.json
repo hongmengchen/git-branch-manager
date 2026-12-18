@@ -1,7 +1,7 @@
 {
   "id": "git-branch-manager",
   "name": "Git Branch Manager",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "分支、同步和工作区变更",
   "engines": {
     "harnessDesk": "^1.0.0"
@@ -30,6 +30,10 @@
     "cleanup-confirm",
     "cleanup-log",
     "cleanup-review",
+    "cleanup-scan-v2",
+    "cleanup-plan-v2",
+    "cleanup-execute-v2",
+    "cleanup-report-copy",
     "changes",
     "change-content",
     "change-action",

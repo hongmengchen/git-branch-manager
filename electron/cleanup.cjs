@@ -51,7 +51,7 @@ function command(repo, args) {
 }
 
 async function git(repo, args, report, label) {
-  const step = { label, cwd: repo, command: command(repo,args), started: Date.now() }
+    const step = { label, cwd: repo, command: redact(command(repo,args)), started: Date.now() }
   report?.(step)
   try {
     const result = await exec('git', ['-C', repo, ...args], {
@@ -151,13 +151,13 @@ async function scanCleanup(repo, protectedBranch, { only, report, cache, retry }
   try { await run(['cat-file','-e',base.oid+'^{commit}']) }
   catch { return unavailable('默认分支的最新提交尚未获取，请先同步或运行 git fetch。') }
   const activeRoot = projectKey((await run(['rev-parse','--show-toplevel'])).trim())
-  const protectedNames = new Set([protectedBranch,...states.map(s=>s.defaultBranch)])
+  const protectedNames = new Set([...(Array.isArray(protectedBranch)?protectedBranch:[protectedBranch]),...states.map(s=>s.defaultBranch)])
   const worktrees = parseWorktrees(await run(worktreeArgs,'核对工作树'))
   const fields = '%(refname)%00%(objectname)%00%(committerdate:unix)%00%(tree)%00%(upstream:remotename)%00%(upstream:remoteref)'
   const lines = await run(['for-each-ref','--format='+fields,'refs/heads/','refs/remotes/'])
   const meta = new Map(), groups = new Map()
   function group(name) {
-    if (!groups.has(name)) groups.set(name,{id:'branch:'+name,name,base:base.oid,local:null,remotes:[]})
+    if (!groups.has(name)) groups.set(name,{id:'branch:'+name,name,base:base.oid,baseRef:'origin/'+origin.defaultBranch,local:null,remotes:[]})
     return groups.get(name)
   }
   for (const line of lines.split(/\r?\n/).filter(Boolean)) {
@@ -179,7 +179,7 @@ async function scanCleanup(repo, protectedBranch, { only, report, cache, retry }
   }
   const items=[...groups.values()]
   for (const wt of worktrees) if (wt.detached && wt.HEAD && wt!==worktrees[0]) {
-    items.push({id:'worktree:'+wt.worktree,name:'分离工作树 · '+wt.HEAD.slice(0,9),base:base.oid,detached:true,
+    items.push({id:'worktree:'+wt.worktree,name:'分离工作树 · '+wt.HEAD.slice(0,9),base:base.oid,baseRef:'origin/'+origin.defaultBranch,detached:true,
       local:{oid:wt.HEAD,worktree:wt.worktree},remotes:[]})
   }
   // Reuse one comparison per distinct tip. Bound concurrent Git processes on Windows.
@@ -216,6 +216,9 @@ async function scanCleanup(repo, protectedBranch, { only, report, cache, retry }
         const status=await run(statusArgs,'检查工作树内容',wt.worktree)
         if (status.trim()) { reject('工作树含修改、未跟踪或忽略文件');return }
       } catch { reject('无法确认工作树状态');return }
+      // Clean files do not establish that an editor, agent or other process
+      // has stopped using this checkout. Keep it until activity is known.
+      reject('工作树占用中；无法可靠确认活动状态，默认保留');return
     }
     try {
       for(const ref of refs) Object.assign(ref,await comparison(ref.oid))
@@ -247,11 +250,11 @@ async function scanCleanup(repo, protectedBranch, { only, report, cache, retry }
   await Promise.all(Array.from({length:only || report ? 1 : 4},worker))
   for (const rows of [review,blocked]) rows.sort((a,b)=>a.name.localeCompare(b.name))
   candidates.sort((a,b)=>b.recommendation.score-a.recommendation.score||a.name.localeCompare(b.name))
-  return {base:'origin/'+origin.defaultBranch,candidates,review,blocked,partial,remotes}
+  return {base:'origin/'+origin.defaultBranch,baseOid:base.oid,defaultBranch:origin.defaultBranch,checkedAt:Date.now(),candidates,review,blocked,partial,remotes,inventory:items}
 }
 
-function identity({id,name,base,local,remotes,detached}) {
-  return JSON.stringify({id,name,base,local,remotes,detached})
+function identity({id,name,base,baseRef,local,remotes,detached}) {
+  return JSON.stringify({id,name,base,baseRef,local,remotes,detached})
 }
 
 async function deleteReviewedBranch(repo,name,oid,report) {
@@ -284,13 +287,13 @@ async function deleteReviewedBranch(repo,name,oid,report) {
   } finally { if(locked)await fs.unlink(lock).catch(()=>{}) }
 }
 
-async function removeCandidate(repo, protectedBranch, candidate, {report,remote=false}={}) {
+async function removeCandidate(repo, protectedBranch, candidate, {report,remote=false,local=true}={}) {
   if(candidate.readOnly)throw Error('过期或不完整的记录仅供查看，请重新审查。')
   const result=await scanCleanup(repo,protectedBranch,{only:candidate.id,report})
   const current=result.candidates.find(item=>item.id===candidate.id)
   if(result.unavailable || current?.readOnly)throw Error(result.error || '远端未全部核实，请重试后重新审查。')
   if (!current || identity(current)!==identity(candidate)) throw Error('分支、基准或工作区状态已变化，请重新审查。')
-  if (!remote && !current.local) throw Error('没有可清理的本地引用。')
+  if (typeof local!=='boolean' || (!local && !remote) || (local && !current.local && !remote)) throw Error('没有可清理的所选引用。')
   const completed=[]
   async function execute(args,label) {
     await git(repo,args,report,label)
@@ -304,27 +307,37 @@ async function removeCandidate(repo, protectedBranch, candidate, {report,remote=
       const verified=latest.candidates.find(item=>item.id===candidate.id)
       if(latest.unavailable || verified?.readOnly || !verified || identity(verified)!==identity(candidate)) throw Error('分支或远端状态已变化，请重新审查。')
     }
-    for (const target of current.remotes.filter(r=>remote===true || selected.includes(r.remote))) {
-      const ref='refs/heads/'+current.name
-      await execute(['push','--porcelain','--no-follow-tags','--force-with-lease='+ref+':'+target.oid,'--',target.remote,':'+ref],'删除远端 '+target.remote+'/'+current.name)
-    }
-    // Remote hooks may take a long time. Never rely on the pre-push worktree snapshot.
-    const local=current.local
-    if(local?.worktree) {
+    const localRef=local?current.local:null
+    if(localRef?.worktree) {
       const trees=parseWorktrees(await git(repo,worktreeArgs,report,'复核工作树位置'))
-      const wt=trees.find(w=>w.worktree===local.worktree)
-      if(!wt || wt===trees[0] || wt.locked || wt.prunable || wt.HEAD!==local.oid ||
+      const wt=trees.find(w=>w.worktree===localRef.worktree)
+      if(!wt || wt===trees[0] || wt.locked || wt.prunable || wt.HEAD!==localRef.oid ||
         (current.detached ? !wt.detached : wt.branch!=='refs/heads/'+current.name) ||
-        (await git(local.worktree,statusArgs,report,'复核工作树内容')).trim()) throw Error('工作树状态已变化，请重新审查。')
-      await execute(['worktree','remove','--',local.worktree],'移除工作树 '+local.worktree)
+        (await git(localRef.worktree,statusArgs,report,'复核工作树内容')).trim()) throw Error('工作树状态已变化，请重新审查。')
+      await execute(['worktree','remove','--',localRef.worktree],'移除工作树 '+localRef.worktree)
     }
-    if(local && !current.detached) {
+    if(localRef && !current.detached) {
       const oid=await git(repo,['rev-parse','--verify','refs/heads/'+current.name],report,'复核本地引用')
-      if(oid.trim()!==local.oid) throw Error('本地分支状态已变化，请重新审查。')
-      if(local.upstream?.ahead) {
-        await deleteReviewedBranch(repo,current.name,local.oid,report)
+      if(oid.trim()!==localRef.oid) throw Error('本地分支状态已变化，请重新审查。')
+      if(localRef.upstream?.ahead) {
+        await deleteReviewedBranch(repo,current.name,localRef.oid,report)
         completed.push('删除已合并的本地 '+current.name)
       } else await execute(['branch','-d','--',current.name],'删除本地 '+current.name)
+    }
+    const targets=current.remotes.filter(r=>remote===true || selected.includes(r.remote))
+    if(targets.length){
+      // Worktrees and local refs may have changed since the original scan.
+      // Re-read all remotes and the default branch before any remote deletion.
+      const latest=await scanCleanup(repo,protectedBranch,{only:candidate.id,report})
+      const verified=latest.candidates.find(item=>item.id===candidate.id)
+      if(latest.unavailable || verified?.readOnly || !verified || verified.base!==current.base ||
+        verified.baseRef!==current.baseRef || JSON.stringify(verified.remotes)!==JSON.stringify(current.remotes) ||
+        (localRef && verified.local) || (!localRef && identity(verified)!==identity(current)))
+        throw Error('默认分支、远端引用或工作树状态已变化，请重新审查。')
+      for (const target of targets) {
+        const ref='refs/heads/'+current.name
+        await execute(['push','--porcelain','--no-follow-tags','--force-with-lease='+ref+':'+target.oid,'--',target.remote,':'+ref],'删除远端 '+target.remote+'/'+current.name)
+      }
     }
   } catch(err) {
     err.completed=[...completed,...(err.completed||[])]
@@ -342,4 +355,4 @@ function failureLog(task,index){
     f.hint,'',f.output].filter(v=>typeof v==='string').join('\n'))
 }
 
-module.exports={remoteFailure,failureLog,scanCleanup,removeCandidate,diagnostic,redact,parseWorktrees,identity}
+module.exports={remoteFailure,failureLog,scanCleanup,removeCandidate,diagnostic,redact,parseWorktrees,identity,git,statusArgs,worktreeArgs}

@@ -2,13 +2,15 @@ const fs = require('node:fs/promises')
 const path = require('node:path')
 const { randomUUID } = require('node:crypto')
 const { removeCandidate, diagnostic } = require('./cleanup.cjs')
+const {executePlan,validateSelection}=require('./cleanup-plan.cjs')
 
 function summary(task) {
   const {items,...info}=task
   const current=items.find(i=>i.status==='running')
   const failed=items.filter(i=>i.status==='failed').length
   const done=items.filter(i=>i.status==='done').length
-  return {...info,total:items.length,done,failed,processed:done+failed,
+  const skipped=items.filter(i=>i.status==='skipped').length
+  return {...info,total:items.length,done,failed,skipped,processed:done+failed+skipped,
     current:current && {name:current.name,worktree:current.worktree, ...current.steps.at(-1)}}
 }
 
@@ -78,8 +80,39 @@ async function createTasks(cache, publish, remove=removeCandidate) {
     await save()
     return summary(task)
   }
+  function startPlan(plan,options){
+    const selected=validateSelection(plan,options)
+    const task={id:randomUUID(),repo:'跨仓库清理',remote:options.scope!=='local',started:Date.now(),
+      items:selected.map(c=>({id:c.id,name:c.name,repo:c.project,worktree:c.worktree,status:'waiting',steps:[]}))}
+    tasks.unshift(task);tasks=tasks.filter((t,i)=>i<20||!t.ended);notify()
+    const done=(async()=>{
+      await save()
+      const index=new Map(task.items.map(item=>[item.id,item]))
+      try{
+        const result=await executePlan(plan,{...options,report:step=>{
+          const item=index.get(step.id);if(!item)return
+          item.status='running'
+          if(step.ended)item.steps[item.steps.length-1]=step
+          else item.steps.push(step)
+          if(!step.ended||step.exit)notify()
+        },onResult:entry=>{
+          const item=index.get(entry.id)
+          item.status=entry.status==='succeeded'?'done':entry.status
+          item.completed=entry.completed
+          item.failure=entry.error&&{code:entry.error.code,hint:entry.recovery,output:entry.error.message}
+          item.ended=Date.now();notify();save()
+        }})
+        return {...result,taskId:task.id}
+      }catch(error){
+        task.interrupted=true
+        for(const item of task.items)if(['waiting','running'].includes(item.status))item.status='interrupted'
+        throw error
+      }finally{task.ended=Date.now();notify();await save()}
+    })()
+    return {id:task.id,done}
+  }
   notify()
-  return {list,run,busy:()=>saving>0,get:id=>tasks.find(t=>t.id===id)}
+  return {list,run,startPlan,busy:()=>saving>0,get:id=>tasks.find(t=>t.id===id)}
 }
 
 module.exports={createTasks,summary}

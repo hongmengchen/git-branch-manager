@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 const {run,usage,projectKey}=require('./runtime/terminal.cjs')
-// Read-only adapter. The desktop is the only entry that can confirm removal.
+const fs=require('node:fs'),path=require('node:path')
+// Existing read-only review remains available alongside the explicit plan workflow.
 async function review(call,o) {
  const limit=Number(o.limit??8), page=Number(o.page??1)
  if(!Number.isSafeInteger(limit)||limit<1||limit>100||!Number.isSafeInteger(page)||page<1||page>10000)usage('invalid page or limit')
@@ -32,11 +33,50 @@ async function review(call,o) {
  return {schema:1,readOnly:true,page,reports}
 }
 const adapter={
- home:'repos', commands:['review','tasks','repos','branches','worktrees','changes','status','sync','add'],
- help:'review [--project DIR] [--limit 8] [--page N] [--search TEXT] [--id ID] | tasks [--id ID] | repos | branches | worktrees | changes | status | add --project DIR --yes | sync --project DIR --yes',
+ home:'repos', commands:['review','tasks','repos','branches','worktrees','changes','status','sync','add','cleanup-scan','cleanup-plan','cleanup-execute'],
+ options:{project:{type:'string',multiple:true},id:{type:'string',multiple:true},root:{type:'string',multiple:true},remote:{type:'string',multiple:true},scope:{type:'string'},plan:{type:'string'},keep:{type:'string',multiple:true},depth:{type:'string'},prs:{type:'boolean'}},
+ normalizeOptions(cmd,o){
+  const batch=['cleanup-scan','cleanup-plan','cleanup-execute'].includes(cmd)
+  o.ids=o.id||[];o.id=o.ids[0]
+  if(!batch&&o.ids.length>1)usage('only one --id is allowed')
+  const projects=o.project||[]
+  if(!batch&&projects.length>1)usage('only one --project is allowed')
+  o.projects=projects.map(p=>path.resolve(p));o.project=batch?undefined:projects[0]
+  o.roots=(o.root||[]).map(p=>path.resolve(p));o.remotes=o.remote||[]
+  if(o.keep)o.keep=o.keep.map(p=>path.resolve(p))
+  if(o.depth!==undefined){o.depth=Number(o.depth);if(!Number.isSafeInteger(o.depth)||o.depth<0||o.depth>8)usage('--depth must be 0 to 8')}
+ },
+ sanitizeError:require('./electron/cleanup.cjs').redact,
+ exitCode(cmd,result){
+  if(cmd==='cleanup-execute'&&result.results?.some(x=>x.status!=='succeeded'))return 3
+  if(['cleanup-scan','cleanup-plan'].includes(cmd)&&(result.projects?.some(x=>x.status==='unknown')||result.discovery?.truncated||result.discovery?.errors?.length||result.discovery?.skipped?.length))return 3
+  return 0
+ },
+ help:'cleanup-scan --project DIR [--project DIR] [--root DIR --depth N] [--prs] --json | cleanup-plan --project DIR [--root DIR] --scope local|remote|both [--prs] --json | cleanup-execute --plan FILE --id ID [--id ID] --scope local|remote|both [--remote NAME] --yes --json | review | tasks | repos | branches | worktrees | changes | status | add | sync',
  hints:'Enter 分支   b 分支   w 工作树   c 变更   x 清理建议   t 任务   s 状态   / 搜索仓库',
  keys:{x:'review',t:'tasks',b:'branches',w:'worktrees',c:'changes',s:'status'},
  async query(call,cmd,o){
+ if(cmd==='cleanup-scan'||cmd==='cleanup-plan'){
+  if(!o.projects?.length&&!o.roots?.length)usage('至少指定一个 --project 或 --root')
+  const options={roots:o.roots,depth:o.depth??3,prs:!!o.prs,...(o.keep&&{keep:o.keep})}
+  if(cmd==='cleanup-plan'){
+   if(!['local','remote','both'].includes(o.scope))usage('必须指定 --scope local|remote|both')
+   return call('cleanup-plan-v2',o.projects,options,o.scope)
+  }
+  return call('cleanup-scan-v2',o.projects,options)
+ }
+ if(cmd==='cleanup-execute'){
+  if(!o.yes||!o.plan||!o.ids?.length||!['local','remote','both'].includes(o.scope))usage('必须指定 --plan、--id、--scope 和 --yes')
+  if(o.scope!=='local'&&!o.remotes?.length)usage('远端删除必须单独指定 --remote')
+  if(o.scope==='local'&&o.remotes?.length)usage('仅本地范围不能选择远端')
+  const file=path.resolve(o.plan),stat=fs.statSync(file)
+  if(!stat.isFile()||stat.size>16*1024*1024)usage('计划文件无效或过大')
+  let plan;try{
+   const bytes=fs.readFileSync(file),utf16=bytes[0]===0xff&&bytes[1]===0xfe
+   plan=JSON.parse(bytes.toString(utf16?'utf16le':'utf8').replace(/^\uFEFF/,''))
+  }catch{usage('计划不是有效 JSON')}
+  return call('cleanup-execute-v2',plan,{ids:o.ids,scope:o.scope,remotes:o.remotes,background:false})
+ }
  if(cmd==='review'||cmd==='next-review')return review(call,cmd==='next-review'?{...o,page:o.nextPage}:o)
  if(cmd==='tasks'||cmd==='task-detail')return call('cleanup-log',cmd==='task-detail'?o.taskId:o.id)
  if(['sync','add'].includes(cmd)&&(!o.project||!o.yes))usage('--project DIR --yes required')

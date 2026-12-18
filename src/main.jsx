@@ -14,6 +14,7 @@ self.MonacoEnvironment = { getWorker: () => new EditorWorker() }
 loader.config({ monaco })
 import { api } from './api.js'
 import { Cleanup, TaskDock, TaskDrawer } from './cleanup.jsx'
+import { MultiCleanup } from './multi-cleanup.jsx'
 import { ReviewRequests } from './review-requests.jsx'
 const canSelectFile = file => !/[RCUD]/.test(file.status) && !['AA', 'DD'].includes(file.status)
 function PdfPreview({ base64 }) {
@@ -99,6 +100,7 @@ function App() {
   const [journalWarning,setJournalWarning]=useState('')
   useEffect(()=>api.onProgress(({items,warning})=>{setTasks(items);setJournalWarning(warning)}),[])
   const [cleanupVisible, setCleanupVisible] = useState(true)
+  const [multiCleanup,setMultiCleanup]=useState(false)
   const branchRequest = useRef(0)
   const fileRequest = useRef(0)
   const listRequest = useRef(0)
@@ -201,6 +203,7 @@ function App() {
         <h1>{repos.length ? '选择一个仓库' : '添加第一个 Git 仓库'}</h1>
         <p>{repos.length ? '从左侧选择仓库，查看分支与工作区变更。' : '选择本地项目，查看分支、检查变更或设置定时同步。'}</p>
         <button className="primary" onClick={choose}><Plus size={16}/>添加本地仓库</button>
+        <button className="secondary" onClick={()=>setMultiCleanup(true)}>跨仓库清理审查</button>
         {error && <div role="alert" className="error">{error}</div>}
       </div> : <>
       <header><div className="breadcrumb"><FolderGit2 size={17}/><strong title={config.path}>{name}</strong></div><OpenProject repo={config.path} folder={config.path} onError={setOpenError}/></header>{openError&&<div className="error" role="alert">{openError}</div>}
@@ -220,7 +223,7 @@ function App() {
         </section>}
         {page==='sync' && <section className="activity"><div className="activity-heading"><h2>最近活动</h2><span>{history.length ? `${history.length} 条记录` : '暂无记录'}</span></div>{history.length ? <div className="timeline">{history.map((item,i) => <div className="event" key={item.time+i}><div className={'event-icon ' + (item.message.includes('失败') ? 'failed' : '')}>{item.message.includes('失败') ? <AlertCircle size={15}/> : <CircleCheck size={15}/>}</div><div><strong>{item.message}</strong><span>{new Date(item.time).toLocaleString('zh-CN', {hour12:false})}</span></div></div>)}</div> : <div className="empty"><span>还没有同步记录</span></div>}</section>}
         </> : <section className="branches-page" aria-label="分支列表"><div className="branch-main">
-          <div className="branches-heading"><div><h2>仓库分支</h2><p>查看分支与基准的提交差异</p></div><div className="branches-heading-actions"><button className="secondary" disabled={branchLoading} onClick={() => refreshBranchList(true)}><RefreshCw size={14} className={branchLoading ? 'spin' : ''}/>刷新列表</button><button className="secondary" aria-pressed={cleanupVisible} onClick={() => setCleanupVisible(value => !value)}>{cleanupVisible ? '隐藏清理栏' : '显示清理栏'}</button></div></div>
+          <div className="branches-heading"><div><h2>仓库分支</h2><p>查看分支与基准的提交差异</p></div><div className="branches-heading-actions"><button className="secondary" onClick={()=>setMultiCleanup(true)}>跨仓库清理</button><button className="secondary" disabled={branchLoading} onClick={() => refreshBranchList(true)}><RefreshCw size={14} className={branchLoading ? 'spin' : ''}/>刷新列表</button><button className="secondary" aria-pressed={cleanupVisible} onClick={() => setCleanupVisible(value => !value)}>{cleanupVisible ? '隐藏清理栏' : '显示清理栏'}</button></div></div>
           <div className="baseline-control"><label htmlFor="branch-base">对比基准</label><div className="select-wrap"><GitBranch size={15}/><select id="branch-base" value={branchData?.base || ''} disabled={!branchData || !branchData.baseOptions.length || branchLoading} onChange={e => setBranchBase(e.target.value)}>{branchData && !branchData.baseExists && <option value={branchData.base}>{branchData.base}（不存在）</option>}{branchData?.baseOptions.map(name => <option key={name} value={name}>{name}</option>)}</select><ChevronDown size={15}/></div><span>仅影响此页面，不改变同步目标</span></div>
           <p className="branches-note">远程分支以本地最近一次获取为准；索引每 15 分钟后台更新。{branchUpdatedAt && ` 更新于 ${new Date(branchUpdatedAt).toLocaleString('zh-CN', {hour12:false})}`}{branchLoading && branchData && ' · 正在后台更新…'}</p>
           <div className="branch-tools"><div className="branch-filters" aria-label="分支类型">{[['all','全部'],['local','本地'],['remote','远程']].map(([key, text]) => <button key={key} aria-pressed={branchFilter === key} onClick={() => setBranchFilter(key)}>{text}{branchData && <span>{key === 'all' ? branchData.branches.length : branchData.branches.filter(b => key === 'local' ? b.local : b.remotes.length).length}</span>}</button>)}</div><div className="branch-search"><Search size={15}/><input aria-label="搜索分支" placeholder="搜索分支" value={branchSearch} onChange={e => setBranchSearch(e.target.value)}/></div></div>
@@ -231,6 +234,7 @@ function App() {
       </>}
     </main>
     {taskId && <TaskDrawer tasks={tasks} id={taskId} setId={setTaskId} warning={journalWarning}/>}
+    {multiCleanup && <MultiCleanup repos={repos} current={config.path} onClose={()=>setMultiCleanup(false)} onStart={setTaskId}/>}
     {viewer && <div className="viewer-backdrop" onClick={() => { fileRequest.current++; setViewer(null) }}><section className="viewer" role="dialog" aria-modal="true" aria-label="文件查看" onClick={e => e.stopPropagation()}><div className="viewer-header"><div><strong title={viewer.file.path}>{viewer.file.path}</strong><p>{viewer.side === 'staged' ? '已暂存版本' : '工作区版本'} · 只读</p></div>{viewer.kind === 'html' && !viewer.missing && <div className="preview-tabs"><button className={viewerMode === 'preview' ? 'selected' : ''} onClick={() => setViewerMode('preview')}>效果预览</button><button className={viewerMode === 'diff' ? 'selected' : ''} onClick={() => setViewerMode('diff')}>代码差异</button></div>}<button className="secondary" onClick={() => { fileRequest.current++; setViewer(null) }}>关闭</button></div>{viewer.loading ? <div className="viewer-message">正在读取文件…</div> : viewer.error ? <div className="viewer-message">{viewer.error}</div> : <FilePreview viewer={viewer} mode={viewerMode}/>}</section></div>}
   </div>
 }
