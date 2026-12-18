@@ -59,10 +59,25 @@ function OpenProject({repo, folder, onError, compact=false}) {
     <div role="group" aria-label="打开方式">{[['files','文件管理器'],['terminal','终端'],['vscode','VS Code']].map(([target,label])=><button type="button" key={target} onClick={()=>{menu.current.open=false;onError('');window.desk.invoke('open-project',repo,folder,target).catch(error=>onError(error.message))}}>{label}</button>)}</div>
   </details>
 }
+function RepoLogo({logo,size=16}) {
+  const [failed,setFailed]=useState(false)
+  useEffect(()=>setFailed(false),[logo?.url])
+  return logo?.url&&!failed?<img className="repo-logo" src={logo.url} alt="" aria-hidden="true" onError={()=>setFailed(true)}/>:<FolderGit2 size={size} aria-hidden="true"/>
+}
 function App() {
   const [config, setConfig] = useState({ path: '', branch: '', minutes: 15 })
   const [branches, setBranches] = useState([])
   const [repos, setRepos] = useState([])
+  const [logos,setLogos]=useState({})
+  const [logoRevision,setLogoRevision]=useState(0)
+  const logoKey=JSON.stringify(repos.map(repo=>[repo.path,repo.logoPath||'']))
+  useEffect(()=>{
+    let current=true
+    if(!repos.length){setLogos({});return()=>{current=false}}
+    api.repoLogos().then(items=>{if(current)setLogos(Object.fromEntries(items.map(item=>[item.path,item])))})
+      .catch(()=>{if(current)setLogos({})})
+    return()=>{current=false}
+  },[logoKey,logoRevision])
   const [state, setState] = useState({ history: [], message: '选择一个 Git 仓库开始。', update: 'idle' })
   const [error, setError] = useState('')
   const [files, setFiles] = useState([])
@@ -173,6 +188,8 @@ function App() {
   async function selectRepo(repo) { const current = ++selection.current; setPage('sync'); setError(''); setConfig(repo); setBranches([]); try { const info = await api.inspect(repo.path); if (selection.current === current) setBranches(info.branches) } catch (e) { if (selection.current === current) setError('无法打开仓库：' + e.message) } }
   async function choose() { await action(async () => { const result = await api.choose(); if (result) { selection.current++; setPage('sync'); setRepos(result.config.repos); setConfig(result.repo); setBranches(result.branches) } }) }
   async function remove() { await action(async () => { const result = await api.remove(config.path); setRepos(result.repos); if (result.repos.length) await selectRepo(result.repos[0]); else { selection.current++; setConfig({ path: '', branch: '', minutes: 15 }); setBranches([]) } }) }
+  async function chooseLogo(){await action(async()=>{if(await api.chooseRepoLogo(config.path))setLogoRevision(value=>value+1)})}
+  async function resetLogo(){await action(async()=>{await api.resetRepoLogo(config.path);setLogoRevision(value=>value+1)})}
   async function save(next) { const current = selection.current; await action(async () => { const saved = await api.configure(next); if (selection.current === current) setConfig(saved); setRepos(items => items.map(item => item.path === saved.path ? saved : item)) }) }
   const [deskProject,setDeskProject]=useState('')
   useEffect(()=>window.desk?.on('project',({project})=>{setQuery(project||'');setDeskProject(project||'')}),[])
@@ -190,7 +207,7 @@ function App() {
       <div className="repo-filter"><Search size={15}/><input type="search" className="repo-search" aria-label="搜索仓库" placeholder="搜索仓库" value={query} onChange={e=>setQuery(e.target.value)}/></div>
       <div className="nav-title"><span>本地仓库</span><span>{matchingRepos.length}</span></div>
       <nav className="repo-nav" aria-label="仓库列表">
-        {matchingRepos.map(repo => <button key={repo.path} className={'repo-tab' + (repo.path === config.path ? ' selected' : '')} aria-current={repo.path === config.path ? 'page' : undefined} title={repo.path} onClick={() => selectRepo(repo)}><FolderGit2 size={16}/><span>{repo.path.split(/[\\/]/).filter(Boolean).pop()}</span><i className={state.jobs?.[repo.path]?.running ? 'dot active' : 'dot'} aria-label={state.jobs?.[repo.path]?.running ? '运行中' : '未启动'}/></button>)}
+        {matchingRepos.map(repo => <button key={repo.path} className={'repo-tab' + (repo.path === config.path ? ' selected' : '')} aria-current={repo.path === config.path ? 'page' : undefined} title={repo.path} onClick={() => selectRepo(repo)}><RepoLogo logo={logos[repo.path]}/><span>{repo.path.split(/[\\/]/).filter(Boolean).pop()}</span><i className={state.jobs?.[repo.path]?.running ? 'dot active' : 'dot'} aria-label={state.jobs?.[repo.path]?.running ? '运行中' : '未启动'}/></button>)}
         {!matchingRepos.length && <div className="nav-empty">{query ? "没有匹配的仓库" : "尚未添加仓库"}</div>}
       </nav>
 
@@ -206,13 +223,14 @@ function App() {
         <button className="secondary" onClick={()=>setMultiCleanup(true)}>跨仓库清理审查</button>
         {error && <div role="alert" className="error">{error}</div>}
       </div> : <>
-      <header><div className="breadcrumb"><FolderGit2 size={17}/><strong title={config.path}>{name}</strong></div><OpenProject repo={config.path} folder={config.path} onError={setOpenError}/></header>{openError&&<div className="error" role="alert">{openError}</div>}
+      <header><div className="breadcrumb"><RepoLogo logo={logos[config.path]} size={17}/><strong title={config.path}>{name}</strong></div><OpenProject repo={config.path} folder={config.path} onError={setOpenError}/></header>{openError&&<div className="error" role="alert">{openError}</div>}
       <nav className="page-nav" aria-label="仓库页面"><button aria-current={page === 'sync' ? 'page' : undefined} onClick={() => setPage('sync')}>同步概览</button><button aria-current={page === 'branches' ? 'page' : undefined} disabled={!config.path} onClick={() => setPage('branches')}>分支</button><button aria-current={page === 'requests' ? 'page' : undefined} disabled={!config.path} onClick={() => setPage('requests')}>合并请求</button><button aria-current={page === 'changes' ? 'page' : undefined} disabled={!config.path} onClick={() => setPage('changes')}>工作区变更</button></nav>
       <div className={'content-scroll' + (page === 'branches' && config.path ? ' branch-content-scroll' : '')}><div className={'content' + (page === 'branches' && config.path ? ' branch-content' : '')}>
         {page !== 'branches' || !config.path ? <>
         {page==='requests' && config.path && <ReviewRequests key={config.path} folder={config.path}/>}
         {page==='sync' && <section className="panel repository"><div className="section-top"><h2>同步设置</h2><span className={'pill ' + (job.running ? 'on' : '')}><span className="dot"/>{job.running ? '运行中' : '未启动'}</span></div>
-          <label>当前仓库</label><div className="repo-select"><div className="folder-icon"><FolderGit2 size={21}/></div><div className="repo-text"><strong>{name || '添加一个本地仓库'}</strong><span title={config.path}>{config.path || '从左侧添加 Git 仓库'}</span></div>{config.path && <button className="secondary" disabled={locked} onClick={remove}>移除</button>}</div>
+          <label>当前仓库</label><div className="repo-select"><div className="folder-icon"><RepoLogo logo={logos[config.path]} size={21}/></div><div className="repo-text"><strong>{name || '添加一个本地仓库'}</strong><span title={config.path}>{config.path || '从左侧添加 Git 仓库'}</span></div>{config.path && <button className="secondary" disabled={locked} onClick={remove}>移除</button>}</div>
+          <div className="repo-logo-actions"><button type="button" onClick={chooseLogo}>选择 Logo</button>{config.logoPath&&<button type="button" onClick={resetLogo}>恢复自动识别</button>}<span>{logos[config.path]?.customUnavailable?'自定义 Logo 不可用，已尝试自动识别':logos[config.path]?.source==='custom'?'自定义 Logo':logos[config.path]?.source==='auto'?'已自动识别 Logo':'未找到 Logo，使用默认图标'}</span></div>
           <div className="fields"><div><label htmlFor="branch">目标分支</label><div className="select-wrap"><GitBranch size={16}/><select id="branch" disabled={!config.path || locked} value={config.branch} onChange={e => save({...config, branch:e.target.value})}>{branches.length === 0 && <option value="">选择仓库后显示</option>}{branches.map(b => <option key={b} value={b}>{b}</option>)}</select><ChevronDown size={15}/></div></div><div><label htmlFor="interval">检查间隔</label><div className="select-wrap"><Clock3 size={16}/><select id="interval" disabled={!config.path || locked} value={config.minutes} onChange={e => save({...config, minutes:Number(e.target.value)})}>{[1,5,15,30,60,120,360,720,1440].map(n => <option value={n} key={n}>{n < 60 ? `${n} 分钟` : `${n/60} 小时`}</option>)}</select><ChevronDown size={15}/></div></div></div>
           <div className="actions"><button className="primary" disabled={!config.path || (job.busy && !job.running)} onClick={() => action(() => api.toggle(config.path))}>{job.running ? <Square size={15} fill="currentColor"/> : <Play size={16} fill="currentColor"/>}{job.running ? '停止定时同步' : '开始定时同步'}</button><button className="secondary" disabled={!config.path || job.busy} onClick={() => action(() => api.sync(config.path))}><RefreshCw size={16} className={job.busy ? 'spin' : ''}/>立即检查</button></div>
         </section>}
