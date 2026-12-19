@@ -15,3 +15,5 @@ shell/
 /runtime/lifetime.cjs
 /runtime/update-policy.cjs
 /runtime/session-notes.cjs
+/runtime/theme.css
+/electron/open-project.cjs
