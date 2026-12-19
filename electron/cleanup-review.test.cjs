@@ -59,6 +59,24 @@ test('merged local branch ahead of upstream is explained and kept until Git can 
   assert(git('ls-remote','origin','refs/heads/topic'))
 })
 
+test('inventory shares identical ancestor checks but a single-item review runs both checks afresh',async t=>{
+  const {repo,git}=await fixture(t)
+  git('branch','alias-a');git('branch','alias-b')
+  const before=git('show-ref'),commands=[]
+  const report=step=>{if(!step.ended && step.command.includes('merge-base'))commands.push(step.command)}
+  const scan=await scanCleanup(repo,'main',{report})
+  assert.deepEqual(scan.candidates.map(c=>c.local.deletion.status),['safe','safe'])
+  assert.equal(commands.length,1)
+  commands.length=0
+  const fresh=await scanCleanup(repo,'main',{only:'branch:alias-a',report})
+  assert.equal(commands.length,2)
+  assert.equal(fresh.candidates[0].local.deletion.status,'safe')
+  git('commit','--allow-empty','-m','local change')
+  const changed=await scanCleanup(repo,'main')
+  assert.deepEqual(changed.candidates.map(c=>c.local.deletion.status),['blocked','blocked'])
+  assert.equal(git('show-ref','--heads','alias-a','alias-b'),before.split('\n').filter(line=>line.includes('alias-')).join('\n'))
+})
+
 test('ranking shares comparisons, treats squash as a hint and protects linked checkout',async t=>{
   const {repo,wt,git}=await fixture(t)
   git('branch','gone');git('push','-u','origin','gone');git('push','origin',':gone')

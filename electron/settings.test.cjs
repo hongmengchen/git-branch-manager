@@ -27,3 +27,18 @@ test('persists independent enabled states and serializes successive saves', asyn
   await Promise.all([first, store.save(settings)])
   assert.deepEqual(await createSettingsStore(file).load(), settings)
 })
+
+test('live v2 import appends unique paths only after durable save and disables automatic work', async () => {
+  const { importRepositories } = require('./settings.cjs')
+  const current = {path:'C:/a',branch:'mine',minutes:10,enabled:true}
+  const config = {repos:[current]}
+  const row = {...current,path:'C:/b',cleanupEnabled:true,secret:'skip',logoPath:'C:/icon.png'}
+  const rows = [row,{...row,path:'c:/B/'},{...row,path:'c:/A'}]
+  await assert.rejects(importRepositories(config, rows, async()=>{throw Error('disk')}), /disk/)
+  assert.deepEqual(config.repos,[current])
+  await assert.rejects(importRepositories(config,[{...row,path:'C:/../bad'}],assert.fail))
+  let saved
+  assert.equal(await importRepositories(config, rows, async next=>{saved=next}),1)
+  assert.deepEqual(saved.repos,[current,{path:'C:/b',branch:'mine',minutes:10,logoPath:'C:/icon.png',enabled:false,cleanupEnabled:false}])
+  assert.equal(await importRepositories(config,rows,assert.fail),0)
+})

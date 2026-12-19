@@ -158,18 +158,18 @@ async function ancestor(run,older,newer,cwd) {
   catch(error){if(error.code===1)return false;throw error}
 }
 
-async function deletionBasis(run,item,worktrees,baseOid,repo) {
+async function deletionBasis(isAncestor,item,worktrees,baseOid,repo) {
   const local=item.local,upstream=local?.upstream
   if(!local || local.worktree || item.detached)return null
   try{
     if(upstream?.trackingOid){
-      const safe=await ancestor(run,local.oid,upstream.trackingOid,repo)
+      const safe=await isAncestor(local.oid,upstream.trackingOid)
       return {status:safe?'safe':'blocked',source:'upstream',ref:upstream.trackingRef,oid:upstream.trackingOid,cwd:repo,
         reason:safe?'本地 Git 上游包含该分支':'本地 Git 上游未包含该分支，安全删除会失败'}
     }
     for(const tree of worktrees){
       if(tree.prunable||!tree.HEAD||!tree.worktree)continue
-      if(await ancestor(run,local.oid,tree.HEAD,repo) && await ancestor(run,tree.HEAD,baseOid,repo))
+      if(await isAncestor(local.oid,tree.HEAD) && await isAncestor(tree.HEAD,baseOid))
         return {status:'safe',source:'head',ref:'HEAD',oid:tree.HEAD,cwd:tree.worktree,
           reason:'使用已包含该分支且属于远端默认分支的现有工作树 HEAD'}
     }
@@ -280,6 +280,15 @@ async function scanCleanup(repo, protectedBranch, { only, report, cache, retry, 
   // Single-item revalidation stays sequential so each journal entry has a start and a finish.
   const pending=new Map()
   const upstreamCounts=new Map()
+  // Share in-flight checks only within this inventory. A deletion review
+  // (only) always re-runs both checks, even when their OID pairs coincide.
+  const ancestry=new Map()
+  function isAncestor(older,newer) {
+    if(only)return ancestor(run,older,newer,repo)
+    const pair=older+'..'+newer
+    if(!ancestry.has(pair))ancestry.set(pair,ancestor(run,older,newer,repo))
+    return ancestry.get(pair)
+  }
   function comparison(oid) {
     if (counts.has(oid)) return counts.get(oid)
     if (!pending.has(oid)) pending.set(oid,compare(oid))
@@ -346,7 +355,7 @@ async function scanCleanup(repo, protectedBranch, { only, report, cache, retry, 
     if(partial && !item.detached){item.readOnly=true;reasons.push('远端未全部核实，仅供查看')}
     if(!partial && !item.remotes.length && !item.detached) reasons.push('仅本地')
     if(age>=30) reasons.push('最近提交距今 '+age+' 天')
-    if(item.local) item.local.deletion=await deletionBasis(run,item,worktrees,base.oid,repo)
+    if(item.local) item.local.deletion=await deletionBasis(isAncestor,item,worktrees,base.oid,repo)
     item.recommendation={age,behind,reasons,score:(item.gone?40:0)+(partial||item.remotes.length?0:20)+(wt?10:0)+Math.min(15,Math.floor((age||0)/7))+Math.min(10,behind)}
     candidates.push(item)
   }

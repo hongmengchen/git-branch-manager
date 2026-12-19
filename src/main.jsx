@@ -1,48 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { GitBranch, Plus, RefreshCw, Clock3, CircleCheck, Square, Play, FolderGit2, AlertCircle, ChevronDown, ArrowUp, ArrowDown, Search, Cloud, HardDrive, ExternalLink } from 'lucide-react'
-import { DiffEditor, loader } from '@monaco-editor/react'
-import * as monaco from 'monaco-editor'
-import EditorWorker from 'monaco-editor/esm/vs/editor/editor.worker?worker'
-import * as pdfjs from 'pdfjs-dist'
-import pdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import brandIcon from '../assets/icon.png'
 import './style.css'
 
-pdfjs.GlobalWorkerOptions.workerSrc = pdfWorker
-self.MonacoEnvironment = { getWorker: () => new EditorWorker() }
-loader.config({ monaco })
+const PdfPreview = React.lazy(() => import('./pdf-preview.jsx'))
+const DiffEditor = React.lazy(() => import('./diff-preview.jsx'))
 import { api, ipcMessage } from './api.js'
 import { Cleanup, TaskDock, TaskDrawer } from './cleanup.jsx'
 import { MultiCleanup } from './multi-cleanup.jsx'
 import { ReviewRequests } from './review-requests.jsx'
 const canSelectFile = file => !/[RCUD]/.test(file.status) && !['AA', 'DD'].includes(file.status)
-function PdfPreview({ base64 }) {
-  const canvas = useRef(null)
-  const [doc, setDoc] = useState(null)
-  const [page, setPage] = useState(1)
-  const [failure, setFailure] = useState('')
-  useEffect(() => {
-    let active = true
-    const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0))
-    const task = pdfjs.getDocument({ data: bytes, isEvalSupported: false, useSystemFonts: true })
-    task.promise.then(value => { if (active) setDoc(value) }).catch(() => { if (active) setFailure('PDF 无法打开，文件可能已损坏或需要密码。') })
-    return () => { active = false; task.destroy() }
-  }, [base64])
-  useEffect(() => {
-    if (!doc) return
-    let cancelled = false, render
-    doc.getPage(page).then(pdfPage => {
-      if (cancelled) return
-      const viewport = pdfPage.getViewport({ scale: 1.5 }), target = canvas.current
-      target.width = Math.ceil(viewport.width); target.height = Math.ceil(viewport.height)
-      render = pdfPage.render({ canvas: target, canvasContext: target.getContext('2d'), viewport })
-      return render.promise
-    }).catch(() => { if (!cancelled) setFailure('无法渲染此 PDF 页面。') })
-    return () => { cancelled = true; render?.cancel() }
-  }, [doc, page])
-  return <div className="preview-container">{failure ? <div className="viewer-message">{failure}</div> : <>{doc ? <div className="preview-toolbar"><button disabled={page <= 1} onClick={() => setPage(page - 1)}>上一页</button><span>{page} / {doc.numPages}</span><button disabled={page >= doc.numPages} onClick={() => setPage(page + 1)}>下一页</button></div> : <div className="viewer-message">正在加载 PDF…</div>}<div className="preview-scroll"><canvas ref={canvas}/></div></>}</div>
-}
 function FilePreview({ viewer, mode }) {
   if (viewer.missing) return <div className="viewer-message">此版本的文件已删除。</div>
   if (viewer.kind === 'html' && mode === 'preview') return <><div className="preview-note">预览已禁用脚本和外部资源；相对图片及样式可能无法显示。</div><iframe className="html-preview" title="HTML 效果预览" sandbox="" srcDoc={'<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; font-src data:">' + viewer.html}/></>
@@ -102,6 +70,19 @@ function App() {
     return <button className="branch-link linked-review" type="button" title="审查关联会话和工作树"
       onClick={e=>{e.preventDefault();window.desk.linked('review',{folder:config.path,id}).catch(err=>setBranchError(ipcMessage(err)))}}>
       {row ? row.total+' 个会话'+(row.active?' · 活动中':'') : '关联审查'}</button>
+  }
+  const [migration, setMigration] = useState(null)
+  const [importing, setImporting] = useState(false)
+  async function migrate(confirm) {
+    setImporting(true)
+    try {
+      if(confirm) setMigration({message:await window.desk.importLegacy(['git-branch-manager'])})
+      else {
+        const row=(await window.desk.previewImport()).find(item=>item.id==='git-branch-manager')
+        setMigration(row?.count ? row : {message:row?.name || '没有需要补充的旧版仓库。'})
+      }
+    } catch(e) { setMigration({message:ipcMessage(e)}) }
+    finally {setImporting(false)}
   }
   const [branchError, setBranchError] = useState('')
   const [openError, setOpenError] = useState('')
@@ -203,7 +184,7 @@ function App() {
   const name = config.path ? config.path.split(/[\\/]/).filter(Boolean).pop() : ''
   return <div className="shell">
     <aside className="sidebar">
-      <div className="brand"><img className="brand-logo" src={brandIcon} alt=""/><span>Git 仓库</span><button className="add-repo" aria-label="添加仓库" title="添加仓库" onClick={choose}><Plus size={18}/></button></div>
+      <div className="brand"><img className="brand-logo" src={brandIcon} alt=""/><span>Git 仓库</span>{window.desk?.previewImport && <button disabled={importing} onClick={()=>migrate(false)} title="从旧版导入关注仓库">导入</button>}<button className="add-repo" aria-label="添加仓库" title="添加仓库" onClick={choose}><Plus size={18}/></button></div>
       <div className="repo-filter"><Search size={15}/><input type="search" className="repo-search" aria-label="搜索仓库" placeholder="搜索仓库" value={query} onChange={e=>setQuery(e.target.value)}/></div>
       <div className="nav-title"><span>本地仓库</span><span>{matchingRepos.length}</span></div>
       <nav className="repo-nav" aria-label="仓库列表">
@@ -215,6 +196,7 @@ function App() {
       <div className="sidebar-bottom"><div className="side-status"><span className={runningCount ? 'dot active' : 'dot'}/>{runningCount ? `${runningCount} 个仓库同步中` : '定时同步已停止'}</div><div className="side-caption">关闭窗口后继续在托盘运行</div></div>
     </aside>
     <main>
+      {migration && <dialog open aria-label="导入旧版仓库" style={{zIndex:20,maxWidth:"80%",color:"inherit",background:"var(--panel, Canvas)"}}><h3>旧版仓库</h3>{migration.message || <><p>仅补充以下仓库。同步与清理保持关闭。</p><ul style={{maxHeight:"40vh",overflow:"auto"}}>{migration.paths.map(p=><li key={p}>{p}</li>)}</ul><button className="primary" disabled={importing} onClick={()=>migrate(true)}>确认导入</button></>} <button disabled={importing} onClick={()=>setMigration(null)}>关闭</button></dialog>}
       {!config.path ? <div className="welcome">
         <img src={brandIcon} width="48" height="48" alt=""/>
         <h1>{repos.length ? '选择一个仓库' : '添加第一个 Git 仓库'}</h1>
@@ -253,7 +235,7 @@ function App() {
     </main>
     {taskId && <TaskDrawer tasks={tasks} id={taskId} setId={setTaskId} warning={journalWarning}/>}
     {multiCleanup && <MultiCleanup repos={repos} current={config.path} onClose={()=>setMultiCleanup(false)} onStart={setTaskId}/>}
-    {viewer && <div className="viewer-backdrop" onClick={() => { fileRequest.current++; setViewer(null) }}><section className="viewer" role="dialog" aria-modal="true" aria-label="文件查看" onClick={e => e.stopPropagation()}><div className="viewer-header"><div><strong title={viewer.file.path}>{viewer.file.path}</strong><p>{viewer.side === 'staged' ? '已暂存版本' : '工作区版本'} · 只读</p></div>{viewer.kind === 'html' && !viewer.missing && <div className="preview-tabs"><button className={viewerMode === 'preview' ? 'selected' : ''} onClick={() => setViewerMode('preview')}>效果预览</button><button className={viewerMode === 'diff' ? 'selected' : ''} onClick={() => setViewerMode('diff')}>代码差异</button></div>}<button className="secondary" onClick={() => { fileRequest.current++; setViewer(null) }}>关闭</button></div>{viewer.loading ? <div className="viewer-message">正在读取文件…</div> : viewer.error ? <div className="viewer-message">{viewer.error}</div> : <FilePreview viewer={viewer} mode={viewerMode}/>}</section></div>}
+    {viewer && <div className="viewer-backdrop" onClick={() => { fileRequest.current++; setViewer(null) }}><section className="viewer" role="dialog" aria-modal="true" aria-label="文件查看" onClick={e => e.stopPropagation()}><div className="viewer-header"><div><strong title={viewer.file.path}>{viewer.file.path}</strong><p>{viewer.side === 'staged' ? '已暂存版本' : '工作区版本'} · 只读</p></div>{viewer.kind === 'html' && !viewer.missing && <div className="preview-tabs"><button className={viewerMode === 'preview' ? 'selected' : ''} onClick={() => setViewerMode('preview')}>效果预览</button><button className={viewerMode === 'diff' ? 'selected' : ''} onClick={() => setViewerMode('diff')}>代码差异</button></div>}<button className="secondary" onClick={() => { fileRequest.current++; setViewer(null) }}>关闭</button></div>{viewer.loading ? <div className="viewer-message">正在读取文件…</div> : viewer.error ? <div className="viewer-message">{viewer.error}</div> : <React.Suspense fallback={<div className="viewer-message">正在加载预览…</div>}><FilePreview viewer={viewer} mode={viewerMode}/></React.Suspense>}</section></div>}
   </div>
 }
 

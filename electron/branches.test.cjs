@@ -6,6 +6,61 @@ const path = require('node:path')
 const { execFileSync } = require('node:child_process')
 const { listBranches } = require('./branches.cjs')
 
+test('one filtered reflog walk separates same-tip aliases, including a concurrent deletion', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'branch-dates-'))
+  t.after(() => fs.rm(dir, { recursive: true, force: true, maxRetries: 4 }))
+  const git = (args, date) => execFileSync('git', ['-C', dir, ...args], {
+    encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, GIT_CONFIG_GLOBAL: path.join(dir, 'empty'), GIT_CONFIG_NOSYSTEM: '1',
+      ...(date && { GIT_COMMITTER_DATE: date }) }
+  })
+  git(['init', '-b', 'main'])
+  git(['config', 'user.name', 'Test'])
+  git(['config', 'user.email', 'test@example.invalid'])
+  git(['commit', '--allow-empty', '-m', 'initial'])
+  const first = '2024-01-02T10:30:00+08:00', second = '2024-03-04T11:00:00-07:00'
+  git(['branch', 'feature/中文'], first)
+  git(['branch', 'second'], second)
+  git(['branch', '-m', 'second', 'renamed'])
+  git(['branch', 'vanished'])
+  git(['-c', 'core.logAllRefUpdates=false', 'branch', 'no-log'])
+  let walks = 0
+  const result = await listBranches(dir, 'main', '', async (_, args) => {
+    if (args[0] === 'reflog') {
+      walks++
+      git(['branch', '-d', 'vanished'])
+    }
+    return git(args)
+  })
+  assert.equal(walks, 1)
+  assert.deepEqual(Object.fromEntries(result.branches.map(b => [b.name, b.local.createdAt])), {
+    main: null, 'feature/中文': first, renamed: second, vanished: null, 'no-log': null
+  })
+})
+
+test('large reflog batches bound argv, ignore unrelated selectors and isolate failures', async () => {
+  const refs = Array.from({length: 400}, (_, i) => 'refs/heads/' + (i < 200 ? '长'.repeat(60) : 'topic') + i)
+  const batches = [], date = '2024-02-03T01:02:03+00:00'
+  const result = await listBranches('fixture', 'topic399', '', async (_, args) => {
+    if (args[0] === 'for-each-ref') return refs.map(ref => [ref, 'a'.repeat(40), '', ' '].join('\0')).join('\n')
+    if (args[0] !== 'reflog') return ''
+    const batch = args.filter(arg => arg.startsWith('refs/heads/'))
+    batches.push(batch)
+    if (batches.length === 1) throw Error('unreadable reflog')
+    return [...batch, refs[0]].map(ref => ref + '@{' + date + '}\n' + ref + '@{2020-01-01T00:00:00Z}').join('\n')
+  })
+  assert.deepEqual(batches.flat(), refs)
+  assert.ok(batches.length < 10)
+  for (const batch of batches) {
+    assert.ok(batch.length <= 128)
+    assert.ok(Buffer.byteLength(batch.join(' ')) <= 12000)
+  }
+  for (const {local} of result.branches) {
+    assert.equal(local.createdAt, batches[0].includes(local.ref) ? null : date)
+    assert.deepEqual(local.comparison, {ahead: 0, behind: 0})
+  }
+})
+
 test('groups local and multiple remote branches and compares each against the selected base', async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'branch-list-'))
   t.after(() => fs.rm(dir, { recursive: true, force: true }))

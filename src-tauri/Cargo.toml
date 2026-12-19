@@ -1,6 +1,6 @@
 [package]
 name = "git-branch-manager-v2"
-version = "2.0.0-beta.1"
+version = "2.0.0-beta.2"
 edition = "2021"
 license = "MIT"
 publish = false
@@ -10,7 +10,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 serde_json = "1"
-harness-desktop = { git = "https://github.com/hongmengchen/harness-core.git", rev = "4b1e916277c8e775088d3ade94289984fb34d09c" }
+harness-desktop = { git = "https://github.com/hongmengchen/harness-core.git", rev = "3f5b482f5d38d0d10f7b43e0b0e92ac1e4801153" }
 tauri = { version = "2", features = [] }
 
 [features]

@@ -80,6 +80,14 @@ exports.start = async ({ handle, emit, dir, cache, legacy, syncRunner, generatio
   }
   const scheduler = createScheduler({ jobs, save, sync, log, notify, setTimer, clearTimer })
   let scheduled=false
+  if (generation === 2) handle('git.import', async (_, rows) => {
+    settingsWriting++
+    try {
+      const count = await require('./settings.cjs').importRepositories(config, rows, next => settingsStore.save(next))
+      if (count) notify()
+      return count
+    } finally { settingsWriting-- }
+  })
   handle('initial', async (_,source) => {
     if(source!=='terminal'&&!scheduled){scheduled=true;startScheduler()}
     return {config,state,platform:process.platform}
