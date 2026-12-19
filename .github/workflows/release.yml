@@ -36,7 +36,8 @@ jobs:
           const {VERSION,CHANNEL}=process.env
           const valid=CHANNEL==='stable'?/^\d+\.\d+\.\d+$/:/^\d+\.\d+\.\d+-beta\.\d+$/
           if(!valid.test(VERSION))throw Error('Version / channel mismatch')
-          for(const file of ['package.json','plugin.json']){
+          const files=fs.existsSync('v2/plugin.json')?['v2/plugin.json']:['package.json','plugin.json']
+          for(const file of files){
             if(fs.existsSync(file)&&require('./'+file).version!==VERSION)throw Error('Version differs from '+file)
           }
           NODE
