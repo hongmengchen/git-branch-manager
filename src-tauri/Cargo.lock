@@ -1584,7 +1584,7 @@ dependencies = [
 [[package]]
 name = "harness-desktop"
 version = "2.0.0-beta.2"
-source = "git+https://github.com/hongmengchen/harness-core.git?rev=3f5b482f5d38d0d10f7b43e0b0e92ac1e4801153#3f5b482f5d38d0d10f7b43e0b0e92ac1e4801153"
+source = "git+https://github.com/hongmengchen/harness-core.git?rev=ad126629ddf419a36fe5b779b480e0c2ca97cfe7#ad126629ddf419a36fe5b779b480e0c2ca97cfe7"
 dependencies = [
  "base64 0.22.1",
  "dirs 6.0.0",

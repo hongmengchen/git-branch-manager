@@ -10,7 +10,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 serde_json = "1"
-harness-desktop = { git = "https://github.com/hongmengchen/harness-core.git", rev = "3f5b482f5d38d0d10f7b43e0b0e92ac1e4801153" }
+harness-desktop = { git = "https://github.com/hongmengchen/harness-core.git", rev = "ad126629ddf419a36fe5b779b480e0c2ca97cfe7" }
 tauri = { version = "2", features = [] }
 
 [features]
