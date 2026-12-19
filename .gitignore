@@ -23,3 +23,5 @@ shell/
 /src-tauri/target/
 /src-tauri/gen/
 /v2/out/
+/native/target/
+/native/dist/
