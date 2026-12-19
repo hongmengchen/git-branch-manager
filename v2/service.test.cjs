@@ -108,7 +108,7 @@ async function simulateV1(cache){
 test('no migration, full v2 API and safe native actions on a temporary worktree',async t=>{
   const {methods,call,folder,repo,checks,timers,calls,events,legacy,settled}=await fixture(t)
   assert.equal(manifest.protocol,2)
-  assert.deepEqual(manifest.methods,require('../plugin.json').methods)
+  assert.deepEqual(manifest.methods, ['initial','git.import',...require('../plugin.json').methods.slice(1)])
   assert.deepEqual([...methods.keys()].sort(),[...manifest.methods].sort())
   assert.deepEqual((await call('initial','terminal')).config.repos,[])
   assert.equal(timers.size,0)
@@ -278,4 +278,19 @@ test('invalid restored intervals cannot be clamped by Node to a one millisecond 
   assert.deepEqual(checks,['old'])
   assert.equal(logs.filter(s=>/间隔/.test(s)).length,invalid.length)
   for(const repo of invalid)await assert.rejects(scheduler.toggle(repo),/间隔/)
+})
+
+test('explicit desktop import persists immediately without scheduling or rewriting old settings', {skip:process.platform!=='win32'}, async t=>{
+  const {call,dir,checks,events,legacy,timers}=await fixture(t)
+  const old=await fs.readFile(legacy,'utf8')
+  const rows=JSON.parse(old).repos
+  assert.equal(await call('git.import',rows),1)
+  assert.equal(await call('git.import',rows),0)
+  const persisted=JSON.parse(await fs.readFile(path.join(dir,'settings.json')))
+  assert.deepEqual(persisted.repos,[{...rows[0],enabled:false,cleanupEnabled:false}])
+  assert.deepEqual(events.findLast(e=>e.name==='state').value.repos,persisted.repos)
+  assert.deepEqual((await call('initial','terminal')).config.repos,persisted.repos)
+  assert.equal(await fs.readFile(legacy,'utf8'),old)
+  assert.equal(timers.size,0)
+  assert.deepEqual(checks,[])
 })
