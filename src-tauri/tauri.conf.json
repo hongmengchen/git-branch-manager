@@ -1,0 +1,63 @@
+{
+  "productName": "Git Branch Manager 2",
+  "version": "2.0.0-beta.1",
+  "identifier": "com.hongmengchen.v2.git-branch-manager",
+  "build": {
+    "frontendDist": "generated/web"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "Git Branch Manager 2",
+        "width": 1240,
+        "height": 820,
+        "minWidth": 860,
+        "minHeight": 560,
+        "visible": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost https://asset.localhost blob: data:; frame-src 'self' asset: http://asset.localhost https://asset.localhost blob:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost; worker-src 'self' blob:",
+      "assetProtocol": {
+        "enable": false,
+        "scope": []
+      },
+      "capabilities": [
+        {
+          "identifier": "main-ui",
+          "windows": [
+            "main",
+            "pet"
+          ],
+          "permissions": [
+            "core:event:allow-listen",
+            "core:event:allow-unlisten"
+          ]
+        }
+      ]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "icon": [
+      "../assets/icon.ico"
+    ],
+    "resources": {
+      "generated/resources/": "payload/"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": [
+          "SimpChinese",
+          "English"
+        ]
+      }
+    }
+  }
+}

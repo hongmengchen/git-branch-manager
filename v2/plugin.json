@@ -1,0 +1,94 @@
+{
+  "id": "git-branch-manager",
+  "name": "Git Branch Manager",
+  "version": "2.0.0-beta.1",
+  "protocol": 2,
+  "engines": {
+    "harnessDesk": "^2.0.0"
+  },
+  "platforms": [
+    "win32-x64"
+  ],
+  "entries": {
+    "gui": "ui/index.html",
+    "service": {
+      "runtime": "node",
+      "file": "v2/service.cjs"
+    },
+    "cli": {
+      "runtime": "node",
+      "file": "cli.cjs"
+    },
+    "tui": {
+      "runtime": "node",
+      "file": "cli.cjs",
+      "args": [
+        "tui"
+      ]
+    }
+  },
+  "methods": [
+    "initial",
+    "choose",
+    "repo-logos",
+    "choose-repo-logo",
+    "reset-repo-logo",
+    "inspect",
+    "branches",
+    "open-branch",
+    "review-requests",
+    "open-review-request",
+    "cleanup-toggle",
+    "cleanup-refresh",
+    "cleanup-confirm",
+    "cleanup-log",
+    "cleanup-review",
+    "cleanup-scan-v2",
+    "cleanup-plan-v2",
+    "cleanup-execute-v2",
+    "cleanup-report-copy",
+    "changes",
+    "change-content",
+    "change-action",
+    "trash-batch",
+    "configure",
+    "remove",
+    "toggle",
+    "sync",
+    "terminal-query",
+    "terminal-sync",
+    "terminal-add",
+    "terminal-start",
+    "terminal-stop",
+    "git.cleanup.preview",
+    "git.cleanup.execute",
+    "git.cleanup.roots",
+    "cleanup-copy",
+    "open-project"
+  ],
+  "permissions": [
+    "git",
+    "filesystem",
+    "dialogs",
+    "external",
+    "trash",
+    "copy"
+  ],
+  "contributes": {
+    "label": "分支",
+    "split": 248,
+    "schedule": true,
+    "serial": true,
+    "events": [
+      "project"
+    ],
+    "commands": [
+      "tui",
+      "help"
+    ],
+    "provides": "git",
+    "links": [],
+    "linkedCleanup": 1,
+    "background": true
+  }
+}

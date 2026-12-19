@@ -197,7 +197,7 @@ async function leadingCommits(run,local,baseOid,repo){
   }catch{return {status:'unknown',count:upstream.ahead,commits:[],truncated:true}}
 }
 
-async function scanCleanup(repo, protectedBranch, { only, report, cache, retry } = {}) {
+async function scanCleanup(repo, protectedBranch, { only, report, cache, retry, inventoryCounts } = {}) {
   const run = (args, label = '复核分支', cwd = repo) => git(cwd,args,report,label)
   // Every destructive review bypasses the retry cache, including linked cleanup.
   const {states,remotes,partial}=await inspectRemotes(run,only?undefined:cache,only?undefined:retry)
@@ -232,6 +232,9 @@ async function scanCleanup(repo, protectedBranch, { only, report, cache, retry }
     }
   }
   const refOids=new Map(rows.map(([ref,oid])=>[ref,oid]))
+  // Also cover protected/occupied tips excluded from the recommendation pass.
+  // Never use these output-only counts for destructive revalidation.
+  if(!only && inventoryCounts)for(const [oid,delta] of counts)inventoryCounts.set(oid,delta)
   const localDefault={ref:'refs/heads/'+origin.defaultBranch,oid:refOids.get('refs/heads/'+origin.defaultBranch)||null}
   const trackingDefault={ref:'refs/remotes/origin/'+origin.defaultBranch,oid:refOids.get('refs/remotes/origin/'+origin.defaultBranch)||null}
   if(localDefault.oid){
@@ -276,6 +279,7 @@ async function scanCleanup(repo, protectedBranch, { only, report, cache, retry }
   // Reuse one comparison per distinct tip. Bound concurrent Git processes on Windows.
   // Single-item revalidation stays sequential so each journal entry has a start and a finish.
   const pending=new Map()
+  const upstreamCounts=new Map()
   function comparison(oid) {
     if (counts.has(oid)) return counts.get(oid)
     if (!pending.has(oid)) pending.set(oid,compare(oid))
@@ -317,7 +321,12 @@ async function scanCleanup(repo, protectedBranch, { only, report, cache, retry }
     } catch { reject('提交不可用，请先获取最新引用');return }
     if(item.local?.upstream?.oid) {
       try {
-        const count=(await run(['rev-list','--count',item.local.upstream.oid+'..'+item.local.oid],'核对上游差异')).trim()
+        const pair=item.local.upstream.oid+'..'+item.local.oid
+        const readCount=()=>run(['rev-list','--count',pair],'核对上游差异')
+        if(!only && !report && !upstreamCounts.has(pair)){
+          upstreamCounts.set(pair,item.local.upstream.oid===item.local.oid ? '0' : readCount())
+        }
+        const count=(await (only||report ? readCount() : upstreamCounts.get(pair))).trim()
         if(!/^\d+$/.test(count)) throw Error('invalid count')
         item.local.upstream.ahead=Number(count)
       } catch { reject('无法核实上游提交，请先获取最新引用');return }

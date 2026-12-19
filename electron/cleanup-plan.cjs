@@ -50,7 +50,8 @@ async function inspectProject(folder,{protectedBranch='',protectedByCommon={},pr
     const resolveIdentity=(repo,name)=>identify(repo,name,identityOptions)
     const remote=await resolveIdentity(root)
     const guarded=[...(Array.isArray(protectedBranch)?protectedBranch:[protectedBranch]),...(protectedByCommon[common]||[])]
-    const review=await scanCleanup(root,guarded)
+    const inventoryCounts=new Map()
+    const review=await scanCleanup(root,guarded,{inventoryCounts})
     const remoteChecks=[]
     for(const item of review.remotes||[]){
       const {parsed,...ident}=await resolveIdentity(root,item.remote)
@@ -73,35 +74,15 @@ async function inspectProject(folder,{protectedBranch='',protectedByCommon={},pr
       ...review.review.map(x=>[x.id,{state:'review',reason:x.reason}]),...review.blocked.map(x=>[x.id,{state:'blocked',reason:x.reason}])])
     // If remote verification failed, local references are still shown but never treated as safe.
     if(!all.size)for(const ref of allRefs.filter(x=>x.ref.startsWith('refs/heads/'))){const name=ref.ref.slice(11);all.set('branch:'+name,{id:'branch:'+name,name,local:{oid:ref.oid,worktree:worktrees.find(w=>w.branch===name)?.path||''},remotes:[]})}
-    const comparisons=new Map(),upstreams=new Map()
-    async function compare(ref){
-      if(!ref||Number.isSafeInteger(ref.ahead)||!review.baseOid)return
-      if(!comparisons.has(ref.oid))comparisons.set(ref.oid,optional(root,['rev-list','--left-right','--count',ref.oid+'...'+review.baseOid]))
-      await comparisons.get(ref.oid)
-    }
-    for(const item of all.values()){
-      for(const ref of [item.local,...item.remotes])await compare(ref)
-      const local=item.local
-      if(local?.upstream?.oid&&!Number.isSafeInteger(local.upstream.ahead)){
-        const key=local.upstream.oid+'..'+local.oid
-        if(!upstreams.has(key))upstreams.set(key,optional(root,['rev-list','--count',key]))
-        await upstreams.get(key)
-      }
-    }
-    const comparisonValues=new Map(),upstreamValues=new Map()
-    for(const [key,value] of comparisons)comparisonValues.set(key,await value)
-    for(const [key,value] of upstreams)upstreamValues.set(key,await value)
+    const upstreamValues=await completeCounts(all.values(),review.baseOid,inventoryCounts,args=>optional(root,args))
     function enriched(ref){
       if(!ref)return null
-      const value={...ref},result=comparisonValues.get(ref.oid)
-      if(!Number.isSafeInteger(value.ahead)&&result?.ok){
-        const counts=result.value.trim().split(/\s+/).map(Number)
-        if(counts.length===2&&counts.every(Number.isSafeInteger))[value.ahead,value.behind]=counts
-      }
+      const value={...ref}
+      if(!Number.isSafeInteger(value.ahead))Object.assign(value,inventoryCounts.get(ref.oid))
       if(ref.upstream){
         value.upstream={...ref.upstream}
         const up=ref.upstream.oid&&upstreamValues.get(ref.upstream.oid+'..'+ref.oid)
-        if(!Number.isSafeInteger(value.upstream.ahead)&&up?.ok&&/^\d+$/.test(up.value.trim()))value.upstream.ahead=Number(up.value.trim())
+        if(!Number.isSafeInteger(value.upstream.ahead)&&Number.isSafeInteger(up))value.upstream.ahead=up
       }
       value.merge=!Number.isSafeInteger(value.ahead)?'unknown':value.ahead===0?'merged':'unmerged'
       return value
@@ -202,11 +183,27 @@ async function scanProjects(projects,{roots=[],depth=3,keep,prs=false,protectedB
     const guard=await inspectProject(key,{protectedBranch:protectedBranches[key]||'',protectedByCommon,prs,identify,identityOptions:verification,listPullRequests,sessionLookup})
     results.push({...guard,guardOnly:true})
   }
+  // Build checkout indexes once. In particular, projectKey can perform a
+  // synchronous realpath on Windows and must not run for every branch pair.
+  const checkoutIndex=new Map(results.map(repo=>{
+    const trees=new Map(),branches=new Map()
+    for(const tree of repo.worktrees||[]){
+      if(!trees.has(tree.branch))trees.set(tree.branch,[])
+      trees.get(tree.branch).push(tree)
+    }
+    for(const branch of repo.branches||[])if(!branches.has(branch.name))branches.set(branch.name,branch)
+    const guarded=protectedBranches[projectKey(repo.path)]||[]
+    return [repo,{trees,branches,guarded:new Set(Array.isArray(guarded)?guarded:[guarded]),
+      unknown:repo.identity?.status!=='known'||repo.remoteChecks?.some(r=>r.identity?.status!=='known'),
+      uncertain:repo.status!=='known'||(repo.worktrees||[]).some(tree=>tree.status!=='known'),
+      remotes:new Map((repo.remoteChecks||[]).map(r=>[r.remote,r.identity?.identity]))}]
+  }))
   for(const repo of results)for(const branch of repo.branches||[]){
     if(repo.identity?.status!=='known'||branch.kind!=='branch')continue
-    const unknown=results.filter(other=>other.path!==repo.path&&(other.identity?.status!=='known'||other.remoteChecks?.some(r=>r.identity?.status!=='known')))
-    if(unknown.length){branch.blockers.push('无法确认其他所选项目的远端身份');branch.state='unknown'}
-    const related=new Set([repo.identity.identity,...branch.remotes.map(ref=>repo.remoteChecks.find(r=>r.remote===ref.remote)?.identity?.identity)].filter(Boolean))
+    if(results.some(other=>other.path!==repo.path&&checkoutIndex.get(other).unknown)){
+      branch.blockers.push('无法确认其他所选项目的远端身份');branch.state='unknown'
+    }
+    const related=new Set([repo.identity.identity,...branch.remotes.map(ref=>checkoutIndex.get(repo).remotes.get(ref.remote))].filter(Boolean))
     if(managedRepos.some(managed=>managed.branch===branch.name&&related.has(managed.identity))){
       branch.blockers.push('已关注的同一仓库将该分支设为同步目标');branch.state='blocked'
     }
@@ -215,16 +212,16 @@ async function scanProjects(projects,{roots=[],depth=3,keep,prs=false,protectedB
       const sameOrigin=related.has(other.identity?.identity)
       const sharesRemote=other.remoteChecks?.some(r=>related.has(r.identity?.identity))
       if(other.path===repo.path||(!sameOrigin&&!sharesRemote))continue
-      if(other.status!=='known'||(other.worktrees||[]).some(tree=>tree.status!=='known')){
+      const index=checkoutIndex.get(other)
+      if(index.uncertain){
         branch.blockers.push('同一仓库的其他检出状态无法核实');branch.state='unknown'
       }
-      const guarded=protectedBranches[projectKey(other.path)]||[]
-      if((Array.isArray(guarded)?guarded:[guarded]).includes(branch.name)){
+      if(index.guarded.has(branch.name)){
         branch.blockers.push('同一仓库的其他检出将该分支设为同步目标');branch.state='blocked'
       }
-      for(const tree of other.worktrees||[])if(tree.branch===branch.name){
-        const upstream=other.branches?.find(b=>b.name===branch.name)?.local?.upstream
-        const upstreamId=other.remoteChecks?.find(r=>r.remote===upstream?.remote)?.identity?.identity
+      for(const tree of index.trees.get(branch.name)||[]){
+        const upstream=index.branches.get(branch.name)?.local?.upstream
+        const upstreamId=index.remotes.get(upstream?.remote)
         if(sameOrigin||!upstream||upstream.status==='unknown'||!upstreamId||related.has(upstreamId))occupied.push({project:other.path,path:tree.path,activity:tree.activity})
       }
     }
@@ -410,4 +407,42 @@ async function executePlan(plan,{ids,scope,remotes=[],protectedBranches={},prote
   return {schema:'git-branch-manager.execution.v1',scope,finishedAt:new Date().toISOString(),results}
 }
 
-module.exports={candidateId,remoteIdentity,inspectPullRequests,checkoutStatus,inspectProject,discover,groupCheckouts,scanProjects,planCleanup,validateSelection,executePlan,cleanError,identity,removeCandidate}
+// Each map belongs to one read-only scan in one repository. Unknown counts
+// stay unknown, including remote-only commits absent from the local clone.
+async function completeCounts(items,base,counts,read) {
+  const upstreams=new Map(), tips=new Set(), pairs=new Set()
+  const valid=n=>Number.isSafeInteger(n)&&n>=0
+  for(const item of items){
+    for(const ref of [item.local,...item.remotes]){
+      if(!ref)continue
+      if(base){
+        if(valid(ref.ahead)&&valid(ref.behind))counts.set(ref.oid,{ahead:ref.ahead,behind:ref.behind})
+        else tips.add(ref.oid)
+      }
+      if(ref.upstream?.oid){
+        const pair=ref.upstream.oid+'..'+ref.oid
+        if(valid(ref.upstream.ahead))upstreams.set(pair,ref.upstream.ahead)
+        else pairs.add(pair)
+      }
+    }
+  }
+  const tasks=[]
+  for(const oid of tips)if(!counts.has(oid))tasks.push(async()=>{
+    const result=await read(['rev-list','--left-right','--count',oid+'...'+base])
+    if(!result.ok||!/^\d+\s+\d+$/.test(result.value.trim()))return
+    const [ahead,behind]=result.value.trim().split(/\s+/).map(Number)
+    if(valid(ahead)&&valid(behind))counts.set(oid,{ahead,behind})
+  })
+  for(const pair of pairs)if(!upstreams.has(pair))tasks.push(async()=>{
+    const result=await read(['rev-list','--count',pair])
+    if(result.ok&&/^\d+$/.test(result.value.trim())&&valid(Number(result.value)))upstreams.set(pair,Number(result.value))
+  })
+  let next=0
+  async function worker(){
+    while(next<tasks.length)await tasks[next++]()
+  }
+  await Promise.all(Array.from({length:Math.min(tasks.length,4)},worker))
+  return upstreams
+}
+
+module.exports={completeCounts,candidateId,remoteIdentity,inspectPullRequests,checkoutStatus,inspectProject,discover,groupCheckouts,scanProjects,planCleanup,validateSelection,executePlan,cleanError,identity,removeCandidate}

@@ -1,7 +1,7 @@
 name: Windows
 on:
   push:
-    branches: [main]
+    branches: [main, 'refactor/tauri-v2']
   pull_request:
   workflow_dispatch:
   workflow_call:
@@ -27,6 +27,7 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - run: node --test "v2/*.test.cjs"
       - run: npm test
       - name: Test real Desk images and local-only sync
         if: github.event_name == 'workflow_dispatch' && inputs.publish

@@ -7,7 +7,7 @@ const { createSettingsStore } = require('./settings.cjs')
 const { listChanges, readPreview, prepareChange, applyChange, prepareTrashBatch, applyTrashBatch } = require('./changes.cjs')
 const { createScheduler } = require('./scheduler.cjs')
 const { syncBranch } = require('./sync.cjs')
-const { assertNoLegacySync } = require('./legacy-sync.cjs')
+const { assertNoLegacySync, assertV1Offline } = require('./legacy-sync.cjs')
 const { listBranches } = require('./branches.cjs')
 const { createBranchIndex } = require('./branch-index.cjs')
 const { branchUrl } = require('./branch-url.cjs')
@@ -20,12 +20,13 @@ const {readLogo,repoLogo}=require('./repo-logo.cjs')
 const { randomUUID } = require('node:crypto')
 
 const exec = promisify(execFile)
-const jobs = new Map()
-let config, settingsStore, branchIndex
-let settingsWriting = 0
-const state = { history: [], jobs: {} }
-
-exports.start = async ({ handle, emit, dir, cache, legacy, syncRunner }) => {
+exports.start = async ({ handle, emit, dir, cache, legacy, syncRunner, generation=1,
+  checkV1=assertV1Offline, setTimer=setInterval, clearTimer=clearInterval }) => {
+  const jobs = new Map()
+  let config, settingsStore, branchIndex
+  let settingsWriting = 0
+  const state = { history: [], jobs: {} }
+  const timers = []
   const notify = () => {
     state.jobs = Object.fromEntries([...jobs].map(([key, job]) => [key, {
       running: job.running, busy: job.busy || job.pending, message: job.message,
@@ -56,9 +57,12 @@ exports.start = async ({ handle, emit, dir, cache, legacy, syncRunner }) => {
     job.busy = true; job.syncing = true; notify()
     try {
       let message
+      // A v1 CLI can leave its worker running after all Electron windows exit.
+      // Check on each run, including an existing timer after v1 starts later.
+      if(!syncRunner && process.platform==='win32')await assertNoLegacySync()
+      if(generation===2)await checkV1()
       if(syncRunner)message=await syncRunner(repo)
       else if (process.platform === 'win32') {
-        await assertNoLegacySync()
         const base = path.dirname(__dirname)
         const { stdout } = await exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(base, 'electron', 'run-sync.ps1'), path.join(base, 'sync.ps1'), repo.path, repo.branch], { timeout: 120000, windowsHide: true, maxBuffer: 1024 * 1024 })
         message = stdout.trim() || '检查完成。'
@@ -68,7 +72,7 @@ exports.start = async ({ handle, emit, dir, cache, legacy, syncRunner }) => {
     } catch (error) { const message = require('./cleanup.cjs').redact(`检查失败：${error.killed ? '连接超时。' : (error.stderr || error.message).trim()}`); job.syncResult = { message, time: new Date().toISOString() }; log(repo, message) }
     finally { job.busy = false; job.syncing = false; notify(); branchIndex?.refreshKnown(repo) }
   }
-  const scheduler = createScheduler({ jobs, save, sync, log, notify })
+  const scheduler = createScheduler({ jobs, save, sync, log, notify, setTimer, clearTimer })
   let scheduled=false
   handle('initial', async (_,source) => {
     if(source!=='terminal'&&!scheduled){scheduled=true;startScheduler()}
@@ -264,6 +268,22 @@ exports.start = async ({ handle, emit, dir, cache, legacy, syncRunner }) => {
     const result=await scanCleanup(main,repo.branch,{only:id})
     const candidate=result.candidates.find(c=>c.id===id)
     const reason=[...result.blocked,...result.review].find(c=>c.id===id)?.reason
+    if(generation===2){
+      // A session association is evidence for review, never proof that a
+      // checkout is idle. Keep occupied and protected rows visible without
+      // minting an execution token or crossing the irreversible archive gate.
+      const item=candidate || result.inventory?.find(c=>c.id===id)
+      const checkedOut=trees.find(t=>t.detached?id==='worktree:'+t.worktree:t.branch&&id==='branch:'+t.branch.slice(11))
+      if(!item&&!checkedOut)throw Error(result.error||reason||'未找到对应的分支或工作树，请刷新后重试。')
+      const current=item || {id,name:checkedOut.detached?'分离工作树':checkedOut.branch.slice(11),
+        detached:!!checkedOut.detached,local:{oid:checkedOut.HEAD,worktree:checkedOut.worktree},remotes:[]}
+      const protectedTarget=known.some(r=>r.branch===current.name)
+      const basis=current.local?.deletion
+      const why=result.error || (result.partial?'远端状态不完整':reason) ||
+        (protectedTarget?'受关注的同步目标不可移除':'') || (basis?.status!=='safe' && basis?.reason)
+      const block=[why,'关联审查仅供查看，不会归档会话或删除 Git 资源。请在跨仓库清理面板单独复核 Git 资源。'].filter(Boolean).join(' · ')
+      return {common,main,trees,known,repo,candidate:{...current,readOnly:true},readOnly:true,block}
+    }
     if(result.unavailable || candidate?.readOnly)throw Error(result.error || '远端未全部核实，无法关联清理。')
     if(!candidate)throw Error(reason || '未找到可清理的分支或工作树')
     if(known.some(r=>r.branch===candidate.name || (candidate.local?.worktree && projectKey(r.path)===projectKey(candidate.local.worktree))))throw Error('受关注的工作树或同步目标不可移除')
@@ -272,12 +292,14 @@ exports.start = async ({ handle, emit, dir, cache, legacy, syncRunner }) => {
   const plans=new Map()
   handle('git.cleanup.preview',async(_,folder,id)=>{
     const p=await preview(folder,id)
+    if(generation===2)return p
     const token=randomUUID()
     if(plans.size>=16)plans.delete(plans.keys().next().value)
     plans.set(token,{...p,expires:Date.now()+600000})
     return {...p,token}
   })
   handle('git.cleanup.execute',async(_,token)=>{
+    if(generation===2)throw Error('关联审查仅供查看，不会归档会话或删除 Git 资源。')
     plans.delete(token)
     throw Error('关联会话清理暂不可用；请在跨仓库清理面板重新审查 Git 资源。会话不会自动归档。')
   })
@@ -468,10 +490,10 @@ exports.start = async ({ handle, emit, dir, cache, legacy, syncRunner }) => {
     try { config = await settingsStore.load() }
     catch (err) {
       if (err.code !== 'ENOENT') throw err
-      try { config = await createSettingsStore(legacy).load() }
-      catch (old) {
-        if (old.code !== 'ENOENT') throw old
-        config = { repos: [] }
+      config = { repos: [] }
+      if (generation===1 && legacy) {
+        try { config = await createSettingsStore(legacy).load() }
+        catch (old) { if (old.code !== 'ENOENT') throw old }
       }
       await save()
     }
@@ -484,13 +506,19 @@ exports.start = async ({ handle, emit, dir, cache, legacy, syncRunner }) => {
       branchIndex.refreshKnown(repo)
       if (repo.cleanupEnabled) refreshCleanup(repo)
     }
-    setInterval(() => { for (const repo of config.repos) branchIndex.refreshKnown(repo) }, 900000).unref()
-    setInterval(() => {
+    timers.push(setTimer(() => { for (const repo of config.repos) branchIndex.refreshKnown(repo) }, 900000))
+    timers.push(setTimer(() => {
       for (const repo of config.repos) {
         if (repo.cleanupEnabled && Date.now() - (getJob(repo).cleanup?.scannedAt || 0) >= (repo.minutes || 15) * 60000) refreshCleanup(repo)
       }
-    }, 60000).unref()
+    }, 60000))
+    for(const timer of timers)timer.unref?.()
     }
     notify()
-    return () => tasks.busy() || settingsWriting > 0 || [...jobs.values()].some(job => job.busy || job.pending || (job.running&&job.keepAlive))
+    const busy = () => tasks.busy() || settingsWriting > 0 || [...jobs.values()].some(job => job.busy || job.pending || (job.running&&job.keepAlive))
+    busy.dispose = () => {
+      for(const timer of timers.splice(0))clearTimer(timer)
+      for(const job of jobs.values())if(job.running){clearTimer(job.timer);job.running=false}
+    }
+    return busy
 }

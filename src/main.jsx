@@ -12,7 +12,7 @@ import './style.css'
 pdfjs.GlobalWorkerOptions.workerSrc = pdfWorker
 self.MonacoEnvironment = { getWorker: () => new EditorWorker() }
 loader.config({ monaco })
-import { api } from './api.js'
+import { api, ipcMessage } from './api.js'
 import { Cleanup, TaskDock, TaskDrawer } from './cleanup.jsx'
 import { MultiCleanup } from './multi-cleanup.jsx'
 import { ReviewRequests } from './review-requests.jsx'
@@ -56,7 +56,7 @@ function OpenProject({repo, folder, onError, compact=false}) {
   const menu=useRef(null)
   return <details className="open-project" ref={menu} onBlur={event=>{if(!event.currentTarget.contains(event.relatedTarget))event.currentTarget.open=false}} onKeyDown={event=>{if(event.key==='Escape'){menu.current.open=false;menu.current.querySelector('summary')?.focus()}}}>
     <summary title={'打开 '+folder} aria-label={compact?'打开工作树':'打开当前仓库'}>{compact?'打开工作树':'打开方式'} <ChevronDown size={14}/></summary>
-    <div role="group" aria-label="打开方式">{[['files','文件管理器'],['terminal','终端'],['vscode','VS Code']].map(([target,label])=><button type="button" key={target} onClick={()=>{menu.current.open=false;onError('');window.desk.invoke('open-project',repo,folder,target).catch(error=>onError(error.message))}}>{label}</button>)}</div>
+    <div role="group" aria-label="打开方式">{[['files','文件管理器'],['terminal','终端'],['vscode','VS Code']].map(([target,label])=><button type="button" key={target} onClick={()=>{menu.current.open=false;onError('');window.desk.invoke('open-project',repo,folder,target).catch(error=>onError(ipcMessage(error)))}}>{label}</button>)}</div>
   </details>
 }
 function RepoLogo({logo,size=16}) {
@@ -100,7 +100,7 @@ function App() {
     if(!window.desk?.linked)return null
     const row=related[id]
     return <button className="branch-link linked-review" type="button" title="审查关联会话和工作树"
-      onClick={e=>{e.preventDefault();window.desk.linked('review',{folder:config.path,id}).catch(err=>setBranchError(err.message))}}>
+      onClick={e=>{e.preventDefault();window.desk.linked('review',{folder:config.path,id}).catch(err=>setBranchError(ipcMessage(err)))}}>
       {row ? row.total+' 个会话'+(row.active?' · 活动中':'') : '关联清理'}</button>
   }
   const [branchError, setBranchError] = useState('')
@@ -131,7 +131,7 @@ function App() {
       setRepos(next.repos)
       setConfig(current => next.repos.find(repo => repo.path === current.path) ?? {path:'',branch:'',minutes:15})
     })
-    api.initial().then(async data => { setTasks(data.state.tasks||[]); setJournalWarning(data.state.journalWarning||''); setRepos(data.config.repos); setState(data.state); if (data.config.repos.length) await selectRepo(data.config.repos[0]) }).catch(err => setError(err.message))
+    api.initial().then(async data => { setTasks(data.state.tasks||[]); setJournalWarning(data.state.journalWarning||''); setRepos(data.config.repos); setState(data.state); if (data.config.repos.length) await selectRepo(data.config.repos[0]) }).catch(err => setError(ipcMessage(err)))
     return unsubscribe
   }, [])
   useEffect(() => {
@@ -155,14 +155,14 @@ function App() {
     try { const result = await api.branches(config.path, branchBase, force); if (request === branchRequest.current) applyBranchResult(result) }
     catch { if (request === branchRequest.current) { setBranchLoading(false); setBranchError('无法读取分支，请检查仓库是否可用。') } }
   }
-  async function openBranch(remote, name) { try { await api.openBranch(config.path, remote, name) } catch (e) { setBranchError(e.message.replace(/^Error invoking remote method '[^']+': Error: /, '')) } }
+  async function openBranch(remote, name) { try { await api.openBranch(config.path, remote, name) } catch (e) { setBranchError(ipcMessage(e)) } }
   async function refreshFiles() { const request = ++listRequest.current; try { const items = await api.changes(config.path); if (request === listRequest.current) { setFiles(items); setSelectedFiles(selected => selected.filter(name => items.some(item => item.path === name && canSelectFile(item)))) } } catch (e) { if (request === listRequest.current) setFileError('无法读取工作区变更，请检查仓库是否可用。') } }
   async function openFile(file, side) {
     const request = ++fileRequest.current
     setViewerMode('preview')
     setViewer({ file, side, loading: true })
     try { const data = await api.changeContent(config.path, file.path, side); if (request === fileRequest.current) setViewer({ file, side, ...data }) }
-    catch (e) { if (request === fileRequest.current) setViewer({ file, side, error: e.message.replace(/^Error invoking remote method '[^']+': Error: /, '') }) }
+    catch (e) { if (request === fileRequest.current) setViewer({ file, side, error: ipcMessage(e) }) }
   }
   async function changeAction(file, kind) {
     const current = selection.current, folder = config.path
@@ -170,7 +170,7 @@ function App() {
       setFileError('')
       const changed = await api.changeAction(folder, file.path, kind)
       if (changed && selection.current === current) { fileRequest.current++; setViewer(null); await refreshFiles() }
-    } catch (e) { if (selection.current === current) { setFileError(e.message.replace(/^Error invoking remote method '[^']+': Error: /, '')); await refreshFiles().then(() => setFileError(e.message.replace(/^Error invoking remote method '[^']+': Error: /, ''))) } }
+    } catch (e) { if (selection.current === current) { setFileError(ipcMessage(e)); await refreshFiles().then(() => setFileError(ipcMessage(e))) } }
   }
   async function trashSelected() {
     const current = selection.current, folder = config.path
@@ -182,10 +182,10 @@ function App() {
         await refreshFiles()
         if (result.failed.length) setFileError(`已移入 ${result.moved.length} 个文件；${result.failed.length} 个失败：${result.failed.map(item => `${item.file}（${item.message}）`).join('；')}`)
       }
-    } catch (e) { if (selection.current === current) { await refreshFiles(); setFileError(e.message.replace(/^Error invoking remote method '[^']+': Error: /, '')) } }
+    } catch (e) { if (selection.current === current) { await refreshFiles(); setFileError(ipcMessage(e)) } }
   }
-  async function action(fn) { setError(''); try { await fn() } catch (e) { setError(e.message.replace(/^Error invoking remote method '[^']+': Error: /, '')) } }
-  async function selectRepo(repo) { const current = ++selection.current; setPage('sync'); setError(''); setConfig(repo); setBranches([]); try { const info = await api.inspect(repo.path); if (selection.current === current) setBranches(info.branches) } catch (e) { if (selection.current === current) setError('无法打开仓库：' + e.message) } }
+  async function action(fn) { setError(''); try { await fn() } catch (e) { setError(ipcMessage(e)) } }
+  async function selectRepo(repo) { const current = ++selection.current; setPage('sync'); setError(''); setConfig(repo); setBranches([]); try { const info = await api.inspect(repo.path); if (selection.current === current) setBranches(info.branches) } catch (e) { if (selection.current === current) setError('无法打开仓库：' + ipcMessage(e)) } }
   async function choose() { await action(async () => { const result = await api.choose(); if (result) { selection.current++; setPage('sync'); setRepos(result.config.repos); setConfig(result.repo); setBranches(result.branches) } }) }
   async function remove() { await action(async () => { const result = await api.remove(config.path); setRepos(result.repos); if (result.repos.length) await selectRepo(result.repos[0]); else { selection.current++; setConfig({ path: '', branch: '', minutes: 15 }); setBranches([]) } }) }
   async function chooseLogo(){await action(async()=>{if(await api.chooseRepoLogo(config.path))setLogoRevision(value=>value+1)})}

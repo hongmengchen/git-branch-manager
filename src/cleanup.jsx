@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Copy, Check, ArrowLeft, ArrowRight, CheckCircle2, CircleAlert, Cloud, FolderGit2, RefreshCw, Terminal, X } from 'lucide-react'
-import { api } from './api.js'
+import { api, ipcMessage } from './api.js'
 import './cleanup.css'
 
 import {leaf,time,status,summary,percent,Progress} from './task-progress'
@@ -57,7 +57,7 @@ export function Cleanup({association,repo, job, onChange, visible, onStart }) {
   useEffect(()=>{setSelected([]);setReview(false);setRemote(false)},[cleanup.scanId,cleanup.scanning])
   async function run(fn) {
     setError('')
-    try { await fn() } catch (e) { setError(e.message.replace(/^Error invoking remote method '[^']+': Error: /, '')) }
+    try { await fn() } catch (e) { setError(ipcMessage(e)) }
   }
   const confirm=()=>run(async()=>{
     const id=await api.cleanupConfirm(repo.path,chosen.map(c=>c.id),cleanup.scanId,remote)

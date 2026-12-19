@@ -17,3 +17,9 @@ shell/
 /runtime/session-notes.cjs
 /runtime/theme.css
 /electron/open-project.cjs
+
+# Tauri v2 staged build inputs
+/src-tauri/generated/
+/src-tauri/target/
+/src-tauri/gen/
+/v2/out/

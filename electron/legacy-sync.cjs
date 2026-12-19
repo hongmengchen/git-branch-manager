@@ -36,4 +36,39 @@ async function assertNoLegacySync() {
       (pid ? '（PID ' + pid + '）' : '') + '。为避免并发同步，本次已暂停，请稍后重试。')
   }
 }
-module.exports = { assertNoLegacySync, probe }
+// Do not start a v1 worker to query its status. The per-user endpoint file
+// survives normal shutdown, so its presence alone is not evidence of activity.
+async function assertV1Offline(cache) {
+  const path = require('node:path')
+  const fs = require('node:fs/promises')
+  const base = process.env.LOCALAPPDATA || process.env.XDG_CONFIG_HOME || path.join(require('node:os').homedir(),'.config')
+  cache ??= path.join(base,'hmck','git-branch-manager')
+  const unknown = () => Error('无法核实旧版 Git 后台状态，已暂停同步。请检查旧版服务后重试。')
+  let pipe = path.join(cache,'worker.sock')
+  if (process.platform==='win32') {
+    const file = path.join(cache,'endpoint')
+    try {
+      const stat = await fs.lstat(file)
+      if (!stat.isFile() || stat.size!==36) throw unknown()
+      const token = await fs.readFile(file,'utf8')
+      if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(token)) throw unknown()
+      pipe = String.raw`\\.\pipe\hmck-` + token
+    } catch (error) {
+      if (error.code==='ENOENT') return
+      throw unknown()
+    }
+  }
+  await new Promise((resolve,reject)=>{
+    const socket = require('node:net').connect(pipe)
+    socket.setTimeout(1500,()=>{socket.destroy();reject(unknown())})
+    socket.once('connect',()=>{
+      socket.destroy()
+      reject(Error('旧版 Git 后台仍在运行，已暂停同步。请先停止旧版定时同步并退出旧版工具。'))
+    })
+    socket.once('error',error=>{
+      if (['ENOENT','ECONNREFUSED'].includes(error.code)) resolve()
+      else reject(unknown())
+    })
+  })
+}
+module.exports = { assertNoLegacySync, assertV1Offline, probe }

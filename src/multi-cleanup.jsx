@@ -1,5 +1,5 @@
 import React,{useEffect,useMemo,useRef,useState} from 'react'
-import {api} from './api.js'
+import { api, ipcMessage } from './api.js'
 import './multi-cleanup.css'
 
 export function MultiCleanup({repos,current,onClose,onStart}){
@@ -24,7 +24,7 @@ export function MultiCleanup({repos,current,onClose,onStart}){
     try{
       const options={roots:root.trim()?[root.trim()]:[],depth:Number(depth),prs,...(nextKeeps.length&&{keep:nextKeeps})}
       setPlan(await api.cleanupPlan(projects,options,scope))
-    }catch(e){setError(e.message.replace(/^Error invoking remote method '[^']+': Error: /,''))}
+    }catch(e){setError(ipcMessage(e))}
     finally{setBusy(false)}
   }
   async function execute(){
@@ -32,7 +32,7 @@ export function MultiCleanup({repos,current,onClose,onStart}){
     try{
       const result=await api.cleanupExecute(plan,{ids:selected,scope,remotes,background:true})
       onStart(result.taskId);onClose()
-    }catch(e){setError(e.message.replace(/^Error invoking remote method '[^']+': Error: /,''))}
+    }catch(e){setError(ipcMessage(e))}
     finally{setBusy(false)}
   }
   return <div className="multi-cleanup-backdrop"><section className="multi-cleanup" role="dialog" aria-modal="true" aria-label="跨仓库清理审查">
