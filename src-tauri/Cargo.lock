@@ -1451,7 +1451,7 @@ dependencies = [
 
 [[package]]
 name = "git-branch-manager-v2"
-version = "2.0.0-beta.2"
+version = "2.0.0-beta.3"
 dependencies = [
  "harness-desktop",
  "serde_json",
@@ -1584,7 +1584,7 @@ dependencies = [
 [[package]]
 name = "harness-desktop"
 version = "2.0.0-beta.2"
-source = "git+https://github.com/hongmengchen/harness-core.git?rev=ad126629ddf419a36fe5b779b480e0c2ca97cfe7#ad126629ddf419a36fe5b779b480e0c2ca97cfe7"
+source = "git+https://github.com/hongmengchen/harness-core.git?rev=b238fa3c3d3611ab112f9de530b3b16a5762849f#b238fa3c3d3611ab112f9de530b3b16a5762849f"
 dependencies = [
  "base64 0.22.1",
  "dirs 6.0.0",
