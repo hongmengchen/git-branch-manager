@@ -9,7 +9,7 @@ publish = false
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-harness-desktop = { path = "generated/core" }
+harness-desktop = { git = "https://github.com/hongmengchen/harness-core.git", rev = "4b1e916277c8e775088d3ade94289984fb34d09c" }
 tauri = { version = "2", features = [] }
 
 [features]
