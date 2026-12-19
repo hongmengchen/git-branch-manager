@@ -7,7 +7,7 @@ const { createSettingsStore } = require('./settings.cjs')
 const { listChanges, readPreview, prepareChange, applyChange, prepareTrashBatch, applyTrashBatch } = require('./changes.cjs')
 const { createScheduler } = require('./scheduler.cjs')
 const { syncBranch } = require('./sync.cjs')
-const { assertNoLegacySync, assertV1Offline } = require('./legacy-sync.cjs')
+const { assertNoLegacySync, assertV1Offline, claimSync } = require('./legacy-sync.cjs')
 const { listBranches } = require('./branches.cjs')
 const { createBranchIndex } = require('./branch-index.cjs')
 const { branchUrl } = require('./branch-url.cjs')
@@ -51,16 +51,22 @@ exports.start = async ({ handle, emit, dir, cache, legacy, syncRunner, generatio
   }
   function getRepo(folder) { const repo = config.repos.find(r => r.path === folder); if (!repo) throw new Error('找不到该仓库。'); return repo }
   function getJob(repo) { return scheduler.jobFor(repo) }
-  async function sync(repo) {
+  async function sync(repo, current) {
     const job = getJob(repo)
-    if (job.busy) return
+    if (job.busy || job.pending) return
+    let release
     job.busy = true; job.syncing = true; notify()
     try {
       let message
       // A v1 CLI can leave its worker running after all Electron windows exit.
       // Check on each run, including an existing timer after v1 starts later.
       if(!syncRunner && process.platform==='win32')await assertNoLegacySync()
+      const common=await git(repo.path,['rev-parse','--path-format=absolute','--git-common-dir'])
+      if(!path.isAbsolute(common))throw Error('无法核实 Git 公共目录，已暂停同步。')
+      release=await claimSync(projectKey(common))
       if(generation===2)await checkV1()
+      // Stopping during an asynchronous preflight must not launch a new write.
+      if(current && !current())return
       if(syncRunner)message=await syncRunner(repo)
       else if (process.platform === 'win32') {
         const base = path.dirname(__dirname)
@@ -70,7 +76,7 @@ exports.start = async ({ handle, emit, dir, cache, legacy, syncRunner, generatio
       message = require('./cleanup.cjs').redact(message)
       job.syncResult = { message, time: new Date().toISOString() }; log(repo, message)
     } catch (error) { const message = require('./cleanup.cjs').redact(`检查失败：${error.killed ? '连接超时。' : (error.stderr || error.message).trim()}`); job.syncResult = { message, time: new Date().toISOString() }; log(repo, message) }
-    finally { job.busy = false; job.syncing = false; notify(); branchIndex?.refreshKnown(repo) }
+    finally { release?.(); job.busy = false; job.syncing = false; notify(); branchIndex?.refreshKnown(repo) }
   }
   const scheduler = createScheduler({ jobs, save, sync, log, notify, setTimer, clearTimer })
   let scheduled=false
@@ -272,8 +278,18 @@ exports.start = async ({ handle, emit, dir, cache, legacy, syncRunner, generatio
       // A session association is evidence for review, never proof that a
       // checkout is idle. Keep occupied and protected rows visible without
       // minting an execution token or crossing the irreversible archive gate.
-      const item=candidate || result.inventory?.find(c=>c.id===id)
+      let item=candidate || result.inventory?.find(c=>c.id===id)
       const checkedOut=trees.find(t=>t.detached?id==='worktree:'+t.worktree:t.branch&&id==='branch:'+t.branch.slice(11))
+      // An unavailable origin leaves no inventory. Keep local associations
+      // reviewable, but never interpret user input as a Git revision expression.
+      if(!item && !checkedOut && result.unavailable && id.startsWith('branch:')){
+        const name=id.slice(7)
+        const refs=await git(main,['for-each-ref','--format=%(refname)%00%(objectname)','refs/heads/'])
+        const match=refs.split(/\r?\n/).find(line=>line.startsWith('refs/heads/'+name+'\0'))
+        if(match && !name.includes('\0')){
+          item={id,name,local:{oid:match.split('\0')[1],worktree:''},remotes:[]}
+        }
+      }
       if(!item&&!checkedOut)throw Error(result.error||reason||'未找到对应的分支或工作树，请刷新后重试。')
       const current=item || {id,name:checkedOut.detached?'分离工作树':checkedOut.branch.slice(11),
         detached:!!checkedOut.detached,local:{oid:checkedOut.HEAD,worktree:checkedOut.worktree},remotes:[]}
@@ -477,7 +493,7 @@ exports.start = async ({ handle, emit, dir, cache, legacy, syncRunner, generatio
     const repo=getRepo(folder);await scheduler.toggle(repo)
     if(!getJob(repo).running)getJob(repo).keepAlive=false
   })
-  handle('sync', async (native, folder) => { const repo = getRepo(folder); if (getJob(repo).busy) throw new Error('正在检查，请稍候。'); sync(repo) })
+  handle('sync', async (native, folder) => { const repo = getRepo(folder); if (getJob(repo).busy || getJob(repo).pending) throw new Error('正在检查，请稍候。'); sync(repo) })
 
     mkdirSync(dir, { recursive: true })
     mkdirSync(cache, { recursive: true })

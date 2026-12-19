@@ -101,7 +101,7 @@ function App() {
     const row=related[id]
     return <button className="branch-link linked-review" type="button" title="审查关联会话和工作树"
       onClick={e=>{e.preventDefault();window.desk.linked('review',{folder:config.path,id}).catch(err=>setBranchError(ipcMessage(err)))}}>
-      {row ? row.total+' 个会话'+(row.active?' · 活动中':'') : '关联清理'}</button>
+      {row ? row.total+' 个会话'+(row.active?' · 活动中':'') : '关联审查'}</button>
   }
   const [branchError, setBranchError] = useState('')
   const [openError, setOpenError] = useState('')

@@ -71,4 +71,21 @@ async function assertV1Offline(cache) {
     })
   })
 }
-module.exports = { assertNoLegacySync, assertV1Offline, probe }
+// Rebuilt v1 and v2 workers share this lease, including independent profiles
+// and linked checkouts. No Git files or service endpoints are created or edited.
+// Windows named pipes and Linux abstract sockets disappear on process exit.
+async function claimSync(common) {
+  const key=require('node:crypto').createHash('sha256').update(common).digest('hex').slice(0,32)
+  const name='hmck-git-sync-'+key
+  const pipe=process.platform==='win32'?'\\\\.\\pipe\\'+name:
+    process.platform==='linux'?'\0'+name:require('node:path').join(require('node:os').tmpdir(),name)
+  const server=require('node:net').createServer(socket=>socket.destroy())
+  await new Promise((resolve,reject)=>{
+    server.once('error',error=>reject(Error(error.code==='EADDRINUSE'
+      ? '同一仓库同步中，请等待其他工作树或版本完成后重试。'
+      : '无法核实仓库同步锁，本次已暂停，请稍后重试。')))
+    server.listen(pipe,resolve)
+  })
+  return ()=>server.close()
+}
+module.exports = { assertNoLegacySync, assertV1Offline, claimSync, probe }

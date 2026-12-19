@@ -18,7 +18,7 @@ async function temp(t){
   return root
 }
 
-async function fixture(t,restore=false){
+async function fixture(t,restore=false,overrides={}){
   const root=await temp(t),dir=path.join(root,manifest.id),cache=path.join(dir,'runtime')
   const legacy=path.join(root,'old-settings.json'),repo=path.join(root,'repo')
   await fs.mkdir(repo)
@@ -45,7 +45,7 @@ async function fixture(t,restore=false){
     checkV1:()=>assertV1Offline(old),
     syncRunner:async repo=>{checks.push(repo.path);return '已是最新：模拟'},
     setTimer:(tick,ms)=>{const timer={tick,ms};timers.add(timer);return timer},
-    clearTimer:timer=>timers.delete(timer)})
+    clearTimer:timer=>timers.delete(timer),...overrides})
   t.after(()=>busy.dispose())
   const call=(method,...args)=>methods.get(method)(native,...args)
   async function settled(){
@@ -87,6 +87,13 @@ test('linked preview retains checked-out associations but never issues a token o
   const offline=await call('git.cleanup.preview',other)
   assert.match(offline.block,/origin/)
   assert.equal(offline.candidate.readOnly,true)
+  const local=await call('git.cleanup.preview',repo,'branch:merged')
+  assert.equal(local.candidate.local.oid,oid)
+  assert.equal(local.readOnly,true)
+  assert.equal(local.token,undefined)
+  assert.match(local.block,/origin/)
+  await assert.rejects(call('git.cleanup.preview',repo,'branch:merged~0'))
+  assert.deepEqual(calls,[])
 })
 
 async function simulateV1(cache){
@@ -199,4 +206,76 @@ test('cleanup inventory reuses covered tips, bounds fallback concurrency and pre
   assert.equal(upstreams.has('up..0'),false)
   assert.equal(upstreams.get('up..2'),4)
   assert.deepEqual(counts.get('1'),{ahead:1,behind:3})
+})
+
+test('stopping or disposing invalidates queued timer ticks and checks still waiting for v1',async t=>{
+  const probe=Promise.withResolvers(),started=Promise.withResolvers()
+  const {call,folder,checks,timers,busy,settled}=await fixture(t,true,{
+    checkV1:()=>{started.resolve();return probe.promise}
+  })
+  await call('initial')
+  await started.promise
+  const stale=[...timers].find(x=>x.ms===300000)
+  await call('terminal-stop',folder)
+  probe.resolve()
+  await settled()
+  await stale.tick()
+  assert.deepEqual(checks,[])
+  await call('terminal-start',folder,{branch:'main'})
+  await settled()
+  const next=[...timers].find(x=>x.ms===300000)
+  await stale.tick()
+  busy.dispose()
+  await next.tick()
+  assert.deepEqual(checks,[folder])
+})
+
+test('v1 starting during a v2 sync cannot write through another worktree of the same repository',async t=>{
+  const gate=Promise.withResolvers(),entered=Promise.withResolvers()
+  const {root,call,folder,git}=await fixture(t,true,{
+    syncRunner:async()=>{entered.resolve();await gate.promise;return '已是最新'}
+  })
+  const other=path.join(root,'second')
+  git('worktree','add','--quiet','-b','second',other)
+  const legacy=new Map(),writes=[]
+  const busy=await require('../electron/backend.cjs').start({dir:path.join(root,'cfg1'),cache:path.join(root,'old-cache'),
+    handle:(name,fn)=>legacy.set(name,fn),emit:()=>{},syncRunner:async repo=>{writes.push(repo.path);return '已是最新'}})
+  t.after(()=>busy.dispose())
+  const {repo}=await legacy.get('terminal-add')(null,other)
+  const sync=()=>legacy.get('terminal-sync')(null,repo.path)
+  const pending=call('terminal-sync',folder)
+  await entered.promise
+  try{
+    const blocked=await sync()
+    assert.equal(blocked.outcome,'failed')
+    assert.match(blocked.message,/同步中/)
+    assert.deepEqual(writes,[])
+  }finally{gate.resolve();await pending}
+  assert.equal((await sync()).outcome,'succeeded')
+  assert.deepEqual(writes,[repo.path])
+})
+
+test('a separate worker cannot acquire the same repository lease, and closing releases it',async t=>{
+  const root=await temp(t)
+  const lock=require('../electron/legacy-sync.cjs')
+  const run=()=>execFileSync(process.execPath,['-e',
+    "require(process.argv[1]).claimSync(process.argv[2]).then(release=>{release();console.log('ok')},err=>console.log(err.message))",
+    require.resolve('../electron/legacy-sync.cjs'),root],{encoding:'utf8',windowsHide:true,timeout:10000}).trim()
+  const release=await lock.claimSync(root)
+  try{assert.match(run(),/同步中/)}finally{release()}
+  assert.equal(run(),'ok')
+})
+
+test('invalid restored intervals cannot be clamped by Node to a one millisecond timer',async()=>{
+  const scheduled=[],checks=[],logs=[]
+  const scheduler=require('../electron/scheduler.cjs').createScheduler({
+    jobs:new Map(),save:async()=>{},sync:r=>checks.push(r.path),notify:()=>{},
+    log:(_,message)=>logs.push(message),setTimer:(_,ms)=>scheduled.push(ms)
+  })
+  const invalid=[0,-1,1.5,undefined,'invalid',true,99999999].map((minutes,i)=>({path:String(i),minutes,enabled:true}))
+  scheduler.restore([...invalid,{path:'old',minutes:'5',enabled:true}])
+  assert.deepEqual(scheduled,[300000])
+  assert.deepEqual(checks,['old'])
+  assert.equal(logs.filter(s=>/间隔/.test(s)).length,invalid.length)
+  for(const repo of invalid)await assert.rejects(scheduler.toggle(repo),/间隔/)
 })
