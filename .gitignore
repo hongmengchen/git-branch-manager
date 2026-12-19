@@ -7,3 +7,13 @@ bundled/
 *.zip
 
 shell/
+
+# Emitted by npm run build:runtime from pinned Harness Core and desktop/*.cts
+/runtime/worker.cjs
+/runtime/service.cjs
+/runtime/tray-status.cjs
+/runtime/lifetime.cjs
+/runtime/update-policy.cjs
+/runtime/session-notes.cjs
+/runtime/theme.css
+/electron/open-project.cjs

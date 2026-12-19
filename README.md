@@ -84,6 +84,8 @@ node cli.cjs tasks --id "<任务 ID>" --json
 
 ## 开发
 
+共享运行代码由锁定版本的 Harness Core 生成。修改清理规则请编辑 `electron/cleanup.cjs`，进度展示位于 `src/task-progress.tsx`。日常扫描可批量比较提交，删除前仍会单独核验。
+
 Windows x64，Node.js 24。依次执行 `npm ci`、`npm test`、`npm run build`、`npm run smoke`，然后用 `npm start` 打开。`npm run dist` 生成安装包，`npm run plugin` 只打包插件。版本写入 package.json 和 plugin.json，同步锁文件。推送对应 v 版本标签触发 Windows 测试与发布。
 
 业务代码在 src 和 electron，runtime 是宿主协议 v1 的独立运行层快照。插件协议见 [开发指南](https://github.com/hongmengchen/harness-desk/blob/main/PLUGINS.md)。

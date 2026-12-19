@@ -1,7 +1,7 @@
 {
   "name": "git-branch-manager",
   "productName": "Git Branch Manager",
-  "version": "1.8.1",
+  "version": "1.9.0",
   "description": "Git branches, workspace changes and scheduled synchronization",
   "author": "hongmengchen",
   "license": "MIT",
@@ -16,7 +16,12 @@
     "plugin": "vite build && node runtime/package-plugin.cjs",
     "smoke": "electron . --smoke",
     "test:ui": "electron scripts/check-cleanup.cjs && electron scripts/check-repo-logo.cjs",
-    "shell": "vite build runtime --base ./ --outDir ../shell --emptyOutDir"
+    "shell": "vite build runtime --base ./ --outDir ../shell --emptyOutDir",
+    "build:runtime": "node node_modules/@hongmengchen/harness-core/build.cjs && npm run typecheck",
+    "pretest:node": "npm run build:runtime",
+    "preplugin": "npm run build:runtime",
+    "prestart": "npm run build:runtime",
+    "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
     "@monaco-editor/react": "^4.7.0",
@@ -31,9 +36,13 @@
     "semver": "7.8.6"
   },
   "devDependencies": {
+    "@hongmengchen/harness-core": "github:hongmengchen/harness-core#e57158b3425429dea6d5b87e38ddedb8934605ff",
+    "@types/node": "24.10.1",
+    "@types/react": "19.2.7",
     "@vitejs/plugin-react": "^4.3.4",
     "electron": "^45.7.0",
     "electron-builder": "^26.0.12",
+    "typescript": "5.9.3",
     "vite": "^6.1.0"
   },
   "build": {
