@@ -15,6 +15,7 @@ const {parseRemote,listRemote,requestUrl}=require('./review-requests.cjs')
 const { failureLog, scanCleanup, diagnostic, parseWorktrees, identity } = require('./cleanup.cjs')
 const { createTasks } = require('./cleanup-tasks.cjs')
 const {scanProjects,planCleanup,validateSelection}=require('./cleanup-plan.cjs')
+const {remoteIdentity}=require('./repo-identity.cjs')
 const {readLogo,repoLogo}=require('./repo-logo.cjs')
 const { randomUUID } = require('node:crypto')
 
@@ -288,14 +289,19 @@ exports.start = async ({ handle, emit, dir, cache, legacy, syncRunner }) => {
   })
   async function cleanupProtection(){
     const protectedBranches={},protectedByCommon={},unresolvedManaged=[],managedRepos=[]
-    for(const repo of config.repos){
+    const cache=new Map()
+    for(const [index,repo] of config.repos.entries()){
       const key=projectKey(repo.path)
       protectedBranches[key]=[...new Set([...(protectedBranches[key]||[]),repo.branch].filter(Boolean))]
-      managedRepos.push({path:key,branch:repo.branch||'',enabled:repo.enabled===true})
+      const identity=await remoteIdentity(repo.path,'origin',{cache})
+      managedRepos.push({path:key,branch:repo.branch||'',enabled:repo.enabled===true,identity:identity.status==='known'?identity.identity:null})
+      const reasons=[]
+      if(identity.status!=='known')reasons.push('identity-unknown')
       try{
         const common=projectKey(await git(repo.path,['rev-parse','--path-format=absolute','--git-common-dir']))
         protectedByCommon[common]=[...new Set([...(protectedByCommon[common]||[]),repo.branch].filter(Boolean))]
-      }catch{unresolvedManaged.push(repo.path)}
+      }catch{reasons.push('common-dir-unknown')}
+      if(reasons.length)unresolvedManaged.push({index:index+1,reasons})
     }
     return {protectedBranches,protectedByCommon,unresolvedManaged,managedRepos}
   }
@@ -303,12 +309,7 @@ exports.start = async ({ handle, emit, dir, cache, legacy, syncRunner }) => {
     if(!Array.isArray(projects)||projects.length>128||!Array.isArray(options.roots||[])||(options.roots||[]).length>16||
       typeof (options.prs??false)!=='boolean')throw Error('项目或扫描范围无效')
     const guard=await cleanupProtection()
-    const scan=await scanProjects(projects,{...options,...guard})
-    if(guard.unresolvedManaged.length){
-      scan.warnings=[...(scan.warnings||[]),'无法核实部分已关注仓库的关联：'+guard.unresolvedManaged.join('、')]
-      for(const repo of scan.projects)for(const branch of repo.branches||[]){branch.state='unknown';branch.blockers.push('无法确认已关注仓库是否存在关联')}
-    }
-    return scan
+    return scanProjects(projects,{...options,...guard})
   }
   handle('cleanup-scan-v2',(_,projects,options)=>batchScan(projects,options))
   handle('cleanup-plan-v2',async(_,projects,options,scope)=>planCleanup(await batchScan(projects,options),scope))
@@ -328,7 +329,8 @@ exports.start = async ({ handle, emit, dir, cache, legacy, syncRunner }) => {
       try{
         const common=projectKey(await git(repo.path,['rev-parse','--path-format=absolute','--git-common-dir']))
         const project=plan.projects.find(p=>projectKey(p.path)===projectKey(repo.path))
-        const related=selectedIdentities.has(project?.identity?.identity)||(project?.remoteChecks||[]).some(remote=>selectedIdentities.has(remote.identity?.identity))
+        const managed=guard.managedRepos.find(item=>item.path===projectKey(repo.path))
+        const related=selectedIdentities.has(managed?.identity)||selectedIdentities.has(project?.identity?.identity)||(project?.remoteChecks||[]).some(remote=>selectedIdentities.has(remote.identity?.identity))
         if((selectedCommons.has(common)||related)&&!affected.some(item=>projectKey(item.path)===projectKey(repo.path)))affected.push(repo)
       }catch{}
     }
@@ -338,6 +340,8 @@ exports.start = async ({ handle, emit, dir, cache, legacy, syncRunner }) => {
     for(const repo of blocked){
       try{busyCommons.push(projectKey(await git(repo.path,['rev-parse','--path-format=absolute','--git-common-dir'])))}catch{}
       const project=plan.projects.find(p=>projectKey(p.path)===projectKey(repo.path))
+      const managed=guard.managedRepos.find(item=>item.path===projectKey(repo.path))
+      if(managed?.identity)busyIdentities.push(managed.identity)
       if(project?.identity?.identity)busyIdentities.push(project.identity.identity)
       for(const remote of project?.remoteChecks||[])if(remote.identity?.identity)busyIdentities.push(remote.identity.identity)
     }
@@ -383,7 +387,7 @@ exports.start = async ({ handle, emit, dir, cache, legacy, syncRunner }) => {
     if (candidates.some(c=>!c || c.readOnly || c.local?.worktree || job.cleanup.unavailable || (!remote && !c.local))) throw Error('清理范围已变化或工作树活动状态未知，请重新审查。')
     // Legacy single-repository UI enters the same review and execution path.
     const scope=remote?'both':'local'
-    const scan=await batchScan([...new Set([folder,...config.repos.map(r=>r.path)])],{roots:[],prs:true})
+    const scan=await batchScan([folder],{roots:[],prs:true})
     const plan=planCleanup(scan,scope)
     const chosen=candidates.map(old=>plan.candidates.find(c=>projectKey(c.project)===projectKey(folder)&&c.sourceId===old.id))
     if(chosen.some((c,i)=>!c||identity(c.snapshot)!==identity(candidates[i])||c.blockers.length))throw Error('候选、关联检出或合并请求状态已变化，请使用跨仓库清理重新审查。')

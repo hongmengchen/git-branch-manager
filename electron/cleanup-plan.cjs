@@ -10,7 +10,7 @@ const {checkoutStatus,treeEvidence}=require('./worktree-evidence.cjs')
 const digest=value=>createHash('sha256').update(value).digest('hex')
 const lineList=value=>value.split(/\r?\n/).filter(Boolean)
 function candidateId(repo,id){return 'git:'+digest(projectKey(repo)+'\0'+id)}
-function managedFingerprint(repos){return digest(JSON.stringify(repos.map(repo=>({path:projectKey(repo.path),branch:repo.branch||'',enabled:repo.enabled===true})).sort((a,b)=>a.path.localeCompare(b.path)||a.branch.localeCompare(b.branch))))}
+function managedFingerprint(repos){return digest(JSON.stringify(repos.map(repo=>({path:projectKey(repo.path),branch:repo.branch||'',enabled:repo.enabled===true,identity:repo.identity||null})).sort((a,b)=>a.path.localeCompare(b.path)||a.branch.localeCompare(b.branch))))}
 function cleanError(error){const f=error.failure||diagnostic(error);return {code:f.code||'unknown',message:redact(f.output||error.message),hint:redact(f.hint||'请重新审查')}}
 async function optional(repo,args){try{return {ok:true,value:await git(repo,args)}}catch(error){return {ok:false,error:cleanError(error)}}}
 
@@ -184,7 +184,7 @@ function groupCheckouts(projects,keep){
   })
 }
 
-async function scanProjects(projects,{roots=[],depth=3,keep,prs=false,protectedBranches={},protectedByCommon={},managedRepos=[],identify=remoteIdentity,identityOptions={},listPullRequests=listRemote,sessionLookup}={}){
+async function scanProjects(projects,{roots=[],depth=3,keep,prs=false,protectedBranches={},protectedByCommon={},managedRepos=[],unresolvedManaged=[],identify=remoteIdentity,identityOptions={},listPullRequests=listRemote,sessionLookup}={}){
   if(!Array.isArray(projects)||!Array.isArray(roots)||(!projects.length&&!roots.length))throw Error('必须指定项目或发现目录')
   if(projects.some(p=>typeof p!=='string'||!path.isAbsolute(p))||roots.some(p=>typeof p!=='string'||!path.isAbsolute(p)))throw Error('项目和目录必须是绝对路径')
   const discovery=await discover(roots,{maxDepth:depth})
@@ -193,11 +193,23 @@ async function scanProjects(projects,{roots=[],depth=3,keep,prs=false,protectedB
   if(keeps.some(p=>typeof p!=='string'||!path.isAbsolute(p)||!paths.some(x=>projectKey(x)===projectKey(p))))throw Error('保留路径不在本次扫描范围内')
   const results=[],verification={...identityOptions,cache:identityOptions.cache||new Map()}
   for(const folder of paths)results.push(await inspectProject(folder,{protectedBranch:protectedBranches[projectKey(folder)]||'',protectedByCommon,prs,identify,identityOptions:verification,listPullRequests,sessionLookup}))
+  // A configured independent clone of a selected repository is part of the
+  // safety boundary even when the caller did not explicitly request its rows.
+  const targetIds=new Set(results.map(repo=>repo.identity?.identity).filter(Boolean))
+  for(const managed of managedRepos){
+    const key=projectKey(managed.path)
+    if(!managed.identity||!targetIds.has(managed.identity)||results.some(repo=>projectKey(repo.path)===key))continue
+    const guard=await inspectProject(key,{protectedBranch:protectedBranches[key]||'',protectedByCommon,prs,identify,identityOptions:verification,listPullRequests,sessionLookup})
+    results.push({...guard,guardOnly:true})
+  }
   for(const repo of results)for(const branch of repo.branches||[]){
     if(repo.identity?.status!=='known'||branch.kind!=='branch')continue
     const unknown=results.filter(other=>other.path!==repo.path&&(other.identity?.status!=='known'||other.remoteChecks?.some(r=>r.identity?.status!=='known')))
     if(unknown.length){branch.blockers.push('无法确认其他所选项目的远端身份');branch.state='unknown'}
     const related=new Set([repo.identity.identity,...branch.remotes.map(ref=>repo.remoteChecks.find(r=>r.remote===ref.remote)?.identity?.identity)].filter(Boolean))
+    if(managedRepos.some(managed=>managed.branch===branch.name&&related.has(managed.identity))){
+      branch.blockers.push('已关注的同一仓库将该分支设为同步目标');branch.state='blocked'
+    }
     const occupied=[]
     for(const other of results){
       const sameOrigin=related.has(other.identity?.identity)
@@ -222,8 +234,16 @@ async function scanProjects(projects,{roots=[],depth=3,keep,prs=false,protectedB
       branch.state='blocked'
     }
   }
+  const warnings=[]
+  const managedIssues=unresolvedManaged.filter(item=>Number.isSafeInteger(item?.index)&&item.index>0&&Array.isArray(item.reasons))
+    .map(item=>({index:item.index,reasons:item.reasons.filter(reason=>['identity-unknown','common-dir-unknown'].includes(reason))}))
+  if(unresolvedManaged.length){
+    const indices=managedIssues.map(item=>item.index).join('、')
+    warnings.push('无法核实'+(indices?'第 '+indices+' 个':'部分')+'已关注仓库的关联；请检查已关注仓库后重新审查。')
+    for(const repo of results)for(const branch of repo.branches||[]){branch.state='unknown';branch.blockers.push('无法确认已关注仓库是否存在关联')}
+  }
   return {schema:'git-branch-manager.scan.v1',readOnly:true,checkedAt:new Date().toISOString(),discovery,
-    projects:results,independentClones:groupCheckouts(results,keep),managedFingerprint:managedFingerprint(managedRepos),warnings:[]}
+    projects:results,independentClones:groupCheckouts(results,keep),managedFingerprint:managedFingerprint(managedRepos),managedIssues,warnings}
 }
 
 function stepsFor(item,scope){
@@ -237,7 +257,7 @@ function stepsFor(item,scope){
 function planCleanup(scan,scope='local'){
   if(!['local','remote','both'].includes(scope))throw Error('scope 必须是 local、remote 或 both')
   const candidates=[]
-  for(const repo of scan.projects||[])for(const branch of repo.branches||[]){
+  for(const repo of scan.projects||[])for(const branch of repo.guardOnly?[]:repo.branches||[]){
     const steps=stepsFor(branch.snapshot,scope)
     const blockers=[...branch.blockers]
     if(steps.some(step=>step.kind==='local')&&branch.local?.deletion?.status!=='safe')blockers.push(branch.local?.deletion?.reason||'无法核实 Git 安全删除基准')
@@ -256,7 +276,7 @@ function planCleanup(scan,scope='local'){
   return {schema:'git-branch-manager.plan.v1',readOnly:true,createdAt:new Date().toISOString(),scope,candidates,
     projects:scan.projects.map(({path,commonDir,guardOnly,status,error,identity,defaultBranch,baseOid,localDefault,trackingDefault,remoteChecks,pullRequests,worktrees})=>({path,commonDir,guardOnly,status,error,identity,defaultBranch,baseOid,localDefault,trackingDefault,remoteChecks,pullRequests,worktrees})),
     managedFingerprint:scan.managedFingerprint,
-    independentClones:scan.independentClones,discovery:scan.discovery,warnings:scan.warnings||[]}
+    independentClones:scan.independentClones,discovery:scan.discovery,managedIssues:scan.managedIssues||[],warnings:scan.warnings||[]}
 }
 
 function validateSelection(plan,{ids,scope,remotes=[]}={}){

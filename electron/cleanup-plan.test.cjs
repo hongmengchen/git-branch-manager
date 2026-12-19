@@ -83,7 +83,7 @@ test('remote changes and denial stop safely, reporting local completion',async t
   assert.match(git('ls-remote','origin','refs/heads/topic'),/topic/)
 })
 
-test('a same-name branch checked out in an independent clone after planning blocks only that candidate',async t=>{
+test('a new independent-clone checkout requires review and protects its branch',async t=>{
   const {repo,remote,clone,run,git}=await fixture(t)
   git('branch','used');git('branch','independent');run('clone',remote,clone)
   const plan=planCleanup(await scanProjects([repo,clone]),'local')
@@ -92,7 +92,12 @@ test('a same-name branch checked out in an independent clone after planning bloc
   run('-C',clone,'switch','-c','used')
   const result=await executePlan(plan,{scope:'local',ids:[used.id,other.id]})
   assert.equal(result.results[0].status,'skipped');assert.match(result.results[0].error.message,/检出正在使用同名分支/)
-  assert.equal(result.results[1].status,'succeeded')
+  assert.equal(result.results[1].status,'skipped');assert.match(result.results[1].error.message,/工作树.*变化/)
+  assert.ok(git('rev-parse','used'));assert.ok(git('rev-parse','independent'))
+  const fresh=planCleanup(await scanProjects([repo,clone]),'local')
+  const reviewed=fresh.candidates.find(c=>c.name==='independent')
+  const retried=await executePlan(fresh,{scope:'local',ids:[reviewed.id]})
+  assert.equal(retried.results[0].status,'succeeded')
   assert.ok(git('rev-parse','used'));assert.throws(()=>git('rev-parse','--verify','refs/heads/independent'))
 })
 
@@ -140,6 +145,35 @@ test('CLI scans and executes only an explicitly selected local plan in an isolat
   assert.throws(()=>git('rev-parse','--verify','refs/heads/selected'));assert.ok(git('rev-parse','untouched'))
 })
 
+test('CLI both scope executes only the references present in the reviewed plan',async t=>{
+  const {repo,root,git}=await fixture(t)
+  git('branch','local-only');git('push','origin','main:remote-only')
+  git('branch','both');git('push','origin','both')
+  const profile=path.join(root,'profile');await fs.mkdir(profile)
+  const env={...process.env,HOME:profile,USERPROFILE:profile,APPDATA:path.join(profile,'app'),LOCALAPPDATA:path.join(profile,'local'),XDG_CONFIG_HOME:path.join(profile,'config')}
+  const invoke=(...args)=>spawnSync(process.execPath,[path.resolve(__dirname,'../cli.cjs'),...args],{env,encoding:'utf8',windowsHide:true,timeout:180000})
+  const output=invoke('cleanup-plan','--project',repo,'--scope','both','--json')
+  assert.equal(output.status,0,output.stderr)
+  const plan=JSON.parse(output.stdout),file=path.join(root,'both-plan.json')
+  await fs.writeFile(file,output.stdout)
+  for(const [name,remote] of [['local-only',false],['remote-only',true],['both',true]]){
+    const item=plan.candidates.find(c=>c.name===name)
+    assert.deepEqual(item.blockers,[])
+    const args=['cleanup-execute','--plan',file,'--id',item.id,'--scope','both','--yes','--json']
+    if(remote)args.push('--remote','origin')
+    const output=invoke(...args)
+    assert.equal(output.status,0,output.stderr)
+    const result=JSON.parse(output.stdout).results[0]
+    assert.equal(result.status,'succeeded')
+    assert.equal(result.operations.find(op=>op.kind==='local').status,name==='remote-only'?'not_present':'completed')
+    assert.equal(result.operations.find(op=>op.kind==='remote').status,name==='local-only'?'not_present':'completed')
+  }
+  assert.throws(()=>git('rev-parse','--verify','refs/heads/local-only'))
+  assert.throws(()=>git('rev-parse','--verify','refs/heads/both'))
+  assert.equal(git('ls-remote','origin','refs/heads/remote-only'),'')
+  assert.equal(git('ls-remote','origin','refs/heads/both'),'')
+})
+
 test('remote-only execution preserves local branch and credential-like URLs are not exposed',async t=>{
   const {repo,git}=await fixture(t)
   git('branch','topic');git('push','origin','topic')
@@ -148,7 +182,7 @@ test('remote-only execution preserves local branch and credential-like URLs are 
   assert.equal(result.results[0].status,'succeeded');assert.ok(git('rev-parse','topic'))
   assert.equal(git('ls-remote','origin','refs/heads/topic'),'')
   git('remote','set-url','origin','https://name:secret-token@example.invalid/team/repo.git')
-  const identity=await remoteIdentity(repo)
+  const identity=await remoteIdentity(repo,'origin',{lookupGitlab:async()=>{throw Error('unavailable')}})
   assert.equal(identity.status,'unknown');assert.doesNotMatch(JSON.stringify(identity),/secret-token|name:/)
 })
 

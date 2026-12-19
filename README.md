@@ -41,7 +41,7 @@ git-branch-manager stop --project /work/repo --yes --json
 
 `configure --project DIR --branch NAME [--minutes N] --yes` 修改配置；`sync --project DIR [--branch NAME] --yes` 执行一次检查，指定新分支时也会保存配置。同步仅快进，脏工作区、分叉或目标分支被其他工作树使用时跳过。`start` 启动定时同步并保持后台 worker，`stop` 停止后续检查，不终止已开始的检查。worker 异常退出或系统重启后，CLI 查询不会自动恢复定时器；可重新执行 `start` 或打开桌面工具恢复。清理仍通过下述计划逐项复核。
 
-TUI 用方向键选择、Enter 查看、Esc 返回、q 退出。普通命令不提示输入，`--json` 只向 stdout 输出结果。错误写入 stderr，退出码 0 表示成功、1 表示执行失败、2 表示用法错误、130 表示取消。取消等待不会撤销已提交给共享后台的操作。
+TUI 用方向键选择、Enter 查看、Esc 返回、q 退出。普通命令不提示输入，`--json` 只向 stdout 输出结果。错误写入 stderr，退出码 0 表示成功、1 表示执行失败、2 表示用法错误、3 表示结果含未知、跳过或失败项、130 表示取消。取消等待不会撤销已提交给共享后台的操作。
 
 ## 审查清理（1.3 起）
 

@@ -225,3 +225,37 @@ test('an enabled sync protects its repository without blocking an independent ca
   const task=await methods['cleanup-log'](null,result.taskId)
   assert.equal(task.items[0].operations[0].status,'skipped');assert.equal(task.items[1].operations[0].status,'completed')
 })
+
+test('an inaccessible managed repository blocks the plan without exposing its configuration',async t=>{
+  const {repo,root,git}=await fixture(t),config=path.join(root,'config'),cache=path.join(root,'cache')
+  git('branch','keep');await fs.mkdir(config)
+  const privatePath=path.join(root,'private-managed-location')
+  await fs.writeFile(path.join(config,'settings.json'),JSON.stringify({repos:[{path:privatePath,branch:'private-branch',enabled:true}]}))
+  const methods={}
+  await require('./backend.cjs').start({dir:config,cache,legacy:path.join(root,'missing'),handle:(key,fn)=>methods[key]=fn,emit(){}})
+  const plan=await methods['cleanup-plan-v2'](null,[repo],{roots:[],depth:3,prs:false},'local')
+  assert.match(plan.candidates.find(c=>c.name==='keep').blockers.join(' '),/无法确认已关注仓库/)
+  assert.deepEqual(plan.managedIssues,[{index:1,reasons:['identity-unknown','common-dir-unknown']}])
+  assert.doesNotMatch(JSON.stringify(plan),/private-managed-location|private-branch/)
+})
+
+test('an unselected configured clone participates in occupancy and running-sync protection',async t=>{
+  const {repo,clone,remote,root,run,git}=await fixture(t),config=path.join(root,'config'),cache=path.join(root,'cache')
+  git('branch','used-elsewhere');git('branch','safe');run('clone',remote,clone);run('-C',clone,'switch','-c','used-elsewhere')
+  await fs.mkdir(config)
+  await fs.writeFile(path.join(config,'settings.json'),JSON.stringify({repos:[{path:clone,branch:'main',enabled:true}]}))
+  const methods={}
+  await require('./backend.cjs').start({dir:config,cache,legacy:path.join(root,'missing'),handle:(key,fn)=>methods[key]=fn,emit(){}})
+  const plan=await methods['cleanup-plan-v2'](null,[repo],{roots:[],depth:3,prs:false},'local')
+  assert.ok(plan.projects.some(project=>project.guardOnly&&project.path===projectKey(clone)))
+  assert.ok(plan.candidates.every(item=>item.project!==projectKey(clone)))
+  assert.match(plan.candidates.find(item=>item.name==='used-elsewhere').blockers.join(' '),/其他检出/)
+  const safe=plan.candidates.find(item=>item.name==='safe');assert.deepEqual(safe.blockers,[])
+  const result=await methods['cleanup-execute-v2'](async()=>({response:1}),plan,{ids:[safe.id],scope:'local',remotes:[]})
+  assert.equal(result.results[0].status,'skipped');assert.match(result.results[0].error.message,/同步/)
+  assert.ok(git('rev-parse','safe'))
+  const otherRemote=path.join(root,'different-origin.git');run('init','--bare','--initial-branch=main',otherRemote)
+  run('-C',clone,'remote','set-url','origin',otherRemote)
+  await assert.rejects(methods['cleanup-execute-v2'](async()=>({response:1}),plan,{ids:[safe.id],scope:'local',remotes:[]}),/同步目标已变化/)
+  assert.ok(git('rev-parse','safe'))
+})
