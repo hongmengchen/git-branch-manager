@@ -1,7 +1,7 @@
 {
   "id": "git-branch-manager",
   "name": "Git Branch Manager",
-  "version": "1.8.1",
+  "version": "1.9.0",
   "description": "分支、同步和工作区变更",
   "engines": {
     "harnessDesk": "^1.0.0"
