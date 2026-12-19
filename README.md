@@ -30,9 +30,18 @@ node cli.cjs branches --project . --json
 node cli.cjs tui
 ```
 
-支持 repos、branches、changes、worktrees、status。用 `add --project DIR --yes` 注册项目，`sync --project DIR --yes` 只同步已登记的仓库。查询不会启动定时同步。删除和清理仍在桌面端复核。
+支持 repos、branches、changes、worktrees、status，也支持 Agent 显式配置和同步已登记的仓库：
 
-TUI 用方向键选择、Enter 查看、Esc 返回、q 退出。普通命令不提示输入，`--json` 只向 stdout 输出结果。错误写入 stderr，退出码 0 表示成功、1 表示执行失败、2 表示用法错误、130 表示取消。取消等待不会撤销已提交给共享后台的操作。
+```sh
+git-branch-manager add --project /work/repo --branch main --minutes 15 --yes --json
+git-branch-manager start --project /work/repo --branch main --minutes 15 --yes --json
+git-branch-manager status --project /work/repo --json
+git-branch-manager stop --project /work/repo --yes --json
+```
+
+`configure --project DIR --branch NAME [--minutes N] --yes` 修改配置；`sync --project DIR [--branch NAME] --yes` 执行一次检查，指定新分支时也会保存配置。同步仅快进，脏工作区、分叉或目标分支被其他工作树使用时跳过。`start` 启动定时同步并保持后台 worker，`stop` 停止后续检查，不终止已开始的检查。worker 异常退出或系统重启后，CLI 查询不会自动恢复定时器；可重新执行 `start` 或打开桌面工具恢复。清理仍通过下述计划逐项复核。
+
+TUI 用方向键选择、Enter 查看、Esc 返回、q 退出。普通命令不提示输入，`--json` 只向 stdout 输出结果。错误写入 stderr，退出码 0 表示成功、1 表示执行失败、2 表示用法错误、3 表示结果含未知、跳过或失败项、130 表示取消。取消等待不会撤销已提交给共享后台的操作。
 
 ## 审查清理（1.3 起）
 
@@ -48,7 +57,7 @@ TUI 用方向键选择、Enter 查看、Esc 返回、q 退出。普通命令不�
 
 默认仅选本地项。被关联工作树占用的分支和工作树活动状态无法可靠确认，默认保留；即使文件干净，也不会自动移除目录。勾选「包含远端」会清空之前的选择，审查时请核对所有同名远端。最终系统确认默认取消。执行前重新比对基准、引用和工作树，远端逐条带预期提交校验，本地使用 `git branch -d`，不会强制清除文件。按工作树、本地分支、远端顺序执行；远端拒绝时已完成的本地步骤不会自动回滚。
 
-跨仓库审查可通过分支页的「跨仓库清理」或 [CLI](docs/cleanup-cli.md) 使用。计划默认只读；独立克隆和活动状态未知的工作树不会自动删除。Agent 使用说明随包提供在 `skills/git-branch-review/SKILL.md`，不会自动安装。
+跨仓库审查可通过分支页的「跨仓库清理」或 [CLI](docs/cleanup-cli.md) 使用。GitHub 仓库身份通过仓库 ID 核实，重命名后的独立克隆也参与占用检查。计划默认只读；独立克隆和活动状态未知的工作树不会自动删除。Agent 使用说明随包提供在 `skills/git-branch-review/SKILL.md`，不会自动安装。
 
 任务抽屉显示当前目录、命令和按候选计算的处理进度。点击「转到后台」或按 Esc 收起，在侧栏重新打开。失败和部分完成都计入已处理，展开查看每步耗时、退出码、本地 pre-push 拦截或服务端拒绝原因。点击失败项的复制图标可复制目录、命令、诊断和已记录的输出。进程意外中断后请重新扫描，工具不自动重试。最近 20 批记录保存在 `%LOCALAPPDATA%\hmck\git-branch-manager\cleanup-tasks.json`，包含本机路径、引用名和截断的错误信息。已过滤常见地址与凭据格式，对外分享前仍请检查。
 

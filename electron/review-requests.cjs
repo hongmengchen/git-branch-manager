@@ -41,7 +41,7 @@ async function listRemote(remote,run=exec){
   try{
     const {stdout}=await run(executable(github?'gh':'glab'),args,{timeout:60000,maxBuffer:32*1024*1024,windowsHide:true,env:{...process.env,GH_PROMPT_DISABLED:'1',GIT_TERMINAL_PROMPT:'0',GCM_INTERACTIVE:'Never'}})
     const data=github?JSON.parse(stdout).flat():stdout.split(/\r?\n/).filter(Boolean).flatMap(line=>{const value=JSON.parse(line);return Array.isArray(value)?value:[value]})
-    return {items:data.filter(x=>Number.isSafeInteger(github?x.number:x.iid)).map(x=>({id:github?x.number:x.iid,title:String(x.title||''),state:github?(x.state==='open'?'open':x.merged_at?'merged':'closed'):(x.state==='opened'?'open':x.state),draft:!!(x.draft||x.work_in_progress),author:String((github?x.user:x.author)?.login||(github?x.user:x.author)?.username||''),source:String((github?x.head?.ref:x.source_branch)||''),target:String((github?x.base?.ref:x.target_branch)||''),updatedAt:x.updated_at||''}))}
+    return {items:data.filter(x=>Number.isSafeInteger(github?x.number:x.iid)).map(x=>({id:github?x.number:x.iid,title:String(x.title||''),state:github?(x.state==='open'?'open':x.merged_at?'merged':'closed'):(x.state==='opened'?'open':x.state),draft:!!(x.draft||x.work_in_progress),author:String((github?x.user:x.author)?.login||(github?x.user:x.author)?.username||''),source:String((github?x.head?.ref:x.source_branch)||''),target:String((github?x.base?.ref:x.target_branch)||''),updatedAt:x.updated_at||'',sourceOid:String((github?x.head?.sha:x.sha)||''),mergeCommit:String(x.merge_commit_sha||'')}))}
   }catch(error){return {items:[],error:formatError(error,remote.provider)}}
 }
 function requestUrl(remote,id){

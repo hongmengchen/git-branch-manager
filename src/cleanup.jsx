@@ -50,7 +50,7 @@ export function Cleanup({association,repo, job, onChange, visible, onStart }) {
   const cleanup=job.cleanup || {}
   const busy=!!job.busy
   const candidates=cleanup.candidates || []
-  const options=candidates.filter(c=>!cleanup.unavailable && !c.readOnly && !c.local?.worktree && (remote || c.local))
+  const options=candidates.filter(c=>!cleanup.unavailable && !c.readOnly && !c.local?.worktree && (!c.local||c.local.deletion?.status==='safe') && (remote || c.local))
   const chosen=options.filter(c=>selected.includes(c.id))
   const rows=mode==='merged'?[...candidates]:cleanup[mode] || []
   if (mode==='merged' && sort!=='rank') rows.sort((a,b)=>(sort==='desc'?1:-1)*(b.recommendation.behind-a.recommendation.behind))
@@ -97,11 +97,13 @@ export function Cleanup({association,repo, job, onChange, visible, onStart }) {
         {!rows.length && !cleanup.scanning && !cleanup.error && <p className="cleanup-empty">{cleanup.scannedAt?'此分类暂无记录。':'点击扫描检查当前仓库，无需启用定时任务。'}</p>}
         {rows.map(c=>mode!=='merged'?<div className="candidate" key={c.id}><strong>{c.name}</strong>{!cleanup.unavailable&&!c.readOnly&&association?.(c.id)}<p>{c.reason}</p>{c.worktree && <code>{c.worktree}</code>}</div>:
           <label key={c.id} className="candidate">
-            <input type="checkbox" disabled={busy||cleanup.unavailable||c.readOnly||!!c.local?.worktree||(!remote&&!c.local)} checked={selected.includes(c.id)}
+            <input type="checkbox" disabled={busy||cleanup.unavailable||c.readOnly||!!c.local?.worktree||(!!c.local&&c.local.deletion?.status!=='safe')||(!remote&&!c.local)} checked={selected.includes(c.id)}
               onChange={e=>setSelected(e.target.checked?[...selected,c.id]:selected.filter(id=>id!==c.id))}/>
             <span><strong>{c.name}</strong>{!cleanup.unavailable&&!c.readOnly&&association?.(c.id)}<p>{c.recommendation.reasons.join(' · ')} · 落后 {c.recommendation.behind}</p>
               {c.local?.worktree && <code>{c.local.worktree}</code>}
               {c.local?.worktree && <small>工作树活动状态未知，默认保留</small>}
+              {c.local?.deletion?.status!=='safe'&&c.local?.deletion&&<small>保留：{c.local.deletion.reason}</small>}
+              {c.local?.upstream?.leading?.count>0&&<small>领先上游 {c.local.upstream.leading.count} 个提交 · {c.local.upstream.leading.status==='contained'?'已包含在默认分支':'需复核'}：{c.local.upstream.leading.commits.map(commit=>commit.oid.slice(0,12)+' '+commit.subject).join('；')}</small>}
               {!!c.remotes.length && <small><Cloud size={12}/> {c.remotes.map(r=>r.remote).join(', ')} · {remote&&!c.readOnly?'将一并删除':'保留远端'}</small>}
             </span>
           </label>)}
@@ -149,6 +151,7 @@ function TaskItem({item,id,index}) {
       <pre>{failure.output}</pre>
     </div>}
     {item.status==='running' && <p>结束后可展开查看本项的全部命令。</p>}
+    {item.operations?.map(operation=><p key={operation.id}>{operation.kind==='worktree'?'工作树':operation.kind==='local'?'本地分支':'远端 '+(operation.remote||'')} · {({completed:'已完成',not_present:'计划时不存在',not_selected:'未选择',skipped:'已跳过',failed:'失败'})[operation.status]||operation.status}{operation.effect==='absent_after_error'?' · 失败后引用已消失，需核对':operation.effect==='changed'?' · 引用已变化':operation.effect==='unknown'?' · 引用状态未知':''}</p>)}
     {item.steps.map((step,i)=><div key={i} className="task-step">
       <p>{time(step.started)} · {step.label} · {step.ended ? (step.ended-step.started)+' ms · 退出码 '+(step.exit??'未知') : item.status==='running'?'执行中':'结果未知'}</p>
       <code>{step.command}</code>

@@ -99,6 +99,7 @@ async function createTasks(cache, publish, remove=removeCandidate) {
           const item=index.get(entry.id)
           item.status=entry.status==='succeeded'?'done':entry.status
           item.completed=entry.completed
+          item.operations=entry.operations
           item.failure=entry.error&&{code:entry.error.code,hint:entry.recovery,output:entry.error.message}
           item.ended=Date.now();notify();save()
         }})

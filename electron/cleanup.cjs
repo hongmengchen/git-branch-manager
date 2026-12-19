@@ -1,9 +1,9 @@
 const { execFile } = require('node:child_process')
 const { promisify, stripVTControlCharacters } = require('node:util')
 const {createHash}=require('node:crypto')
-const fs=require('node:fs/promises'),path=require('node:path')
 const exec = promisify(execFile)
 const { projectKey } = require('../runtime/terminal.cjs')
+const {parseRemote}=require('./review-requests.cjs')
 const worktreeArgs = ['worktree','list','--porcelain','-z']
 const statusArgs = ['status','--porcelain=v1','--untracked-files=all','--ignored=matching','--ignore-submodules=none']
 
@@ -76,6 +76,19 @@ function parseWorktrees(raw) {
 
 const maxAge=5*60*1000
 
+function remoteFingerprint(raw) {
+  try{
+    let safe=raw
+    if(/^https?:\/\//i.test(raw)){
+      const url=new URL(raw);url.username='';url.password='';url.search='';url.hash='';safe=url.href
+    }
+    const parsed=parseRemote(safe)
+    if(parsed)return createHash('sha256').update(parsed.host+'/'+(parsed.provider==='github'?parsed.project.toLowerCase():parsed.project)).digest('hex')
+    if(/^(?:[a-z][a-z0-9+.-]*:\/\/|[^/\\]+@[^:]+:)/i.test(raw))return 'unsupported'
+    return createHash('sha256').update(raw).digest('hex')
+  }catch{return 'unsupported'}
+}
+
 // Server output can contain credentials and private hostnames. Only return classified hints.
 function remoteFailure(error) {
   const text=error.stderr||error.message||''
@@ -110,7 +123,7 @@ async function inspectRemotes(run,cache=new Map(),retry) {
       if(!urls[0]||urls.length!==1||push.length!==1||urls[0]!==push[0]){
         failed('读取和推送地址不一致');continue
       }
-      const fingerprint=createHash('sha256').update(urls[0]).digest('hex')
+      const fingerprint=remoteFingerprint(urls[0])
       if(retry && retry!==remote){
         if(!prior){failed('尚未检查');continue}
         if(!prior.info.ok){remotes.push(prior.info);continue}
@@ -140,6 +153,50 @@ async function inspectRemotes(run,cache=new Map(),retry) {
   return {states,remotes,partial:remotes.some(r=>!r.ok)}
 }
 
+async function ancestor(run,older,newer,cwd) {
+  try{await run(['merge-base','--is-ancestor',older,newer],'核对安全删除基准',cwd);return true}
+  catch(error){if(error.code===1)return false;throw error}
+}
+
+async function deletionBasis(run,item,worktrees,baseOid,repo) {
+  const local=item.local,upstream=local?.upstream
+  if(!local || local.worktree || item.detached)return null
+  try{
+    if(upstream?.trackingOid){
+      const safe=await ancestor(run,local.oid,upstream.trackingOid,repo)
+      return {status:safe?'safe':'blocked',source:'upstream',ref:upstream.trackingRef,oid:upstream.trackingOid,cwd:repo,
+        reason:safe?'本地 Git 上游包含该分支':'本地 Git 上游未包含该分支，安全删除会失败'}
+    }
+    for(const tree of worktrees){
+      if(tree.prunable||!tree.HEAD||!tree.worktree)continue
+      if(await ancestor(run,local.oid,tree.HEAD,repo) && await ancestor(run,tree.HEAD,baseOid,repo))
+        return {status:'safe',source:'head',ref:'HEAD',oid:tree.HEAD,cwd:tree.worktree,
+          reason:'使用已包含该分支且属于远端默认分支的现有工作树 HEAD'}
+    }
+    return {status:'blocked',source:'head',ref:'HEAD',oid:null,cwd:null,
+      reason:'没有可验证的现有工作树 HEAD 包含该分支；请先核对主线并重新扫描'}
+  }catch{return {status:'unknown',source:'unknown',ref:null,oid:null,cwd:null,reason:'无法核实 Git 安全删除基准'}}
+}
+
+async function leadingCommits(run,local,baseOid,repo){
+  const upstream=local?.upstream
+  if(!upstream?.oid||!Number.isSafeInteger(upstream.ahead))return null
+  if(!upstream.ahead)return {status:'none',count:0,commits:[],truncated:false}
+  try{
+    const raw=await run(['log','--format=%H%x00%s','-n','50',upstream.oid+'..'+local.oid],'核对领先提交',repo)
+    const commits=[]
+    for(const line of raw.split(/\r?\n/).filter(Boolean)){
+      const [oid,subject='']=line.split('\0')
+      if(!/^[a-f0-9]{40,64}$/.test(oid))throw Error('invalid commit')
+      const included=local.ahead===0?true:await ancestor(run,oid,baseOid,repo)
+      commits.push({oid,subject:redact(subject),includedInDefault:included})
+    }
+    const truncated=upstream.ahead>commits.length
+    const status=local.ahead===0?'contained':commits.some(c=>!c.includedInDefault)?'unmerged':'unknown'
+    return {status,count:upstream.ahead,commits,truncated}
+  }catch{return {status:'unknown',count:upstream.ahead,commits:[],truncated:true}}
+}
+
 async function scanCleanup(repo, protectedBranch, { only, report, cache, retry } = {}) {
   const run = (args, label = '复核分支', cwd = repo) => git(cwd,args,report,label)
   // Every destructive review bypasses the retry cache, including linked cleanup.
@@ -153,7 +210,7 @@ async function scanCleanup(repo, protectedBranch, { only, report, cache, retry }
   const activeRoot = projectKey((await run(['rev-parse','--show-toplevel'])).trim())
   const protectedNames = new Set([...(Array.isArray(protectedBranch)?protectedBranch:[protectedBranch]),...states.map(s=>s.defaultBranch)])
   const worktrees = parseWorktrees(await run(worktreeArgs,'核对工作树'))
-  const fields = '%(refname)%00%(objectname)%00%(committerdate:unix)%00%(tree)%00%(upstream:remotename)%00%(upstream:remoteref)'
+  const fields = '%(refname)%00%(objectname)%00%(committerdate:unix)%00%(tree)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream)'
   // Batch the read-only same-base comparison. Remote-only tips and detached
   // worktrees may be absent here. Never trust cached counts at deletion time.
   const list = format => run(['for-each-ref','--format='+format,'refs/heads/','refs/remotes/'])
@@ -167,17 +224,32 @@ async function scanCleanup(repo, protectedBranch, { only, report, cache, retry }
   }
   if (lines === undefined) lines = await list(fields)
   const counts = new Map()
+  const rows=lines.split(/\r?\n/).filter(Boolean).map(line=>line.split('\0'))
+  for (const [,oid,,,,,,delta] of rows) {
+    if (!only && /^\d+ \d+$/.test(delta)) {
+      const [ahead,behind] = delta.split(' ').map(Number)
+      if (Number.isSafeInteger(ahead) && Number.isSafeInteger(behind)) counts.set(oid,{ahead,behind})
+    }
+  }
+  const refOids=new Map(rows.map(([ref,oid])=>[ref,oid]))
+  const localDefault={ref:'refs/heads/'+origin.defaultBranch,oid:refOids.get('refs/heads/'+origin.defaultBranch)||null}
+  const trackingDefault={ref:'refs/remotes/origin/'+origin.defaultBranch,oid:refOids.get('refs/remotes/origin/'+origin.defaultBranch)||null}
+  if(localDefault.oid){
+    try{
+      const cached=counts.get(localDefault.oid)
+      if(cached) Object.assign(localDefault,cached)
+      else {
+        const delta=(await run(['rev-list','--left-right','--count',localDefault.oid+'...'+base.oid],'核对本地主线')).trim().split(/\s+/).map(Number)
+        if(delta.length===2&&delta.every(Number.isSafeInteger))[localDefault.ahead,localDefault.behind]=delta
+      }
+    }catch{localDefault.status='unknown'}
+  }
   const meta = new Map(), groups = new Map()
   function group(name) {
     if (!groups.has(name)) groups.set(name,{id:'branch:'+name,name,base:base.oid,baseRef:'origin/'+origin.defaultBranch,local:null,remotes:[]})
     return groups.get(name)
   }
-  for (const line of lines.split(/\r?\n/).filter(Boolean)) {
-    const [ref,oid,stamp,tree,remote,upstream,delta] = line.split('\0')
-    if (!only && /^\d+ \d+$/.test(delta)) {
-      const [ahead,behind] = delta.split(' ').map(Number)
-      if (Number.isSafeInteger(ahead) && Number.isSafeInteger(behind)) counts.set(oid,{ahead,behind})
-    }
+  for (const [ref,oid,stamp,tree,remote,upstream,trackingRef] of rows) {
     meta.set(oid,{stamp:Number(stamp)*1000,tree})
     if (!ref.startsWith('refs/heads/')) continue
     const item=group(ref.slice(11))
@@ -185,8 +257,11 @@ async function scanCleanup(repo, protectedBranch, { only, report, cache, retry }
     item.local={oid,worktree:wt?.worktree||''}
     const source=states.find(s=>s.remote===remote)
     if (remote && upstream?.startsWith('refs/heads/')) {
-      const ref=source?.refs.find(r=>'refs/heads/'+r.name===upstream)
-      if(ref) item.local.upstream={remote,ref:upstream,oid:ref.oid}
+      const found=source?.refs.find(r=>'refs/heads/'+r.name===upstream)
+      const trackingOid=refOids.get(trackingRef)||null
+      const oid=remote==='.'?trackingOid:found?.oid||null
+      item.local.upstream={remote,ref:upstream,oid,status:remote==='.'?(oid?'present':'missing'):!source?'unknown':found?'present':'missing',
+        trackingRef:trackingRef||null,trackingOid}
     }
     item.gone=!partial && !!source && upstream?.startsWith('refs/heads/') && !source.names.has(upstream)
   }
@@ -240,13 +315,14 @@ async function scanCleanup(repo, protectedBranch, { only, report, cache, retry }
     try {
       for(const ref of refs) Object.assign(ref,await comparison(ref.oid))
     } catch { reject('提交不可用，请先获取最新引用');return }
-    if(item.local?.upstream) {
+    if(item.local?.upstream?.oid) {
       try {
         const count=(await run(['rev-list','--count',item.local.upstream.oid+'..'+item.local.oid],'核对上游差异')).trim()
         if(!/^\d+$/.test(count)) throw Error('invalid count')
         item.local.upstream.ahead=Number(count)
       } catch { reject('无法核实上游提交，请先获取最新引用');return }
     }
+    if(item.local?.upstream) item.local.upstream.leading=await leadingCommits(run,item.local,base.oid,repo)
     if (refs.some(r=>r.ahead!==0)) {
       if (trees && refs.every(r=>!r.ahead || trees.has(meta.get(r.oid)?.tree))) reject('与主线近期快照一致，可能已压缩合并',true)
       else if (age>=30) reject('超过 30 天未提交，仍有独有提交',true)
@@ -261,50 +337,21 @@ async function scanCleanup(repo, protectedBranch, { only, report, cache, retry }
     if(partial && !item.detached){item.readOnly=true;reasons.push('远端未全部核实，仅供查看')}
     if(!partial && !item.remotes.length && !item.detached) reasons.push('仅本地')
     if(age>=30) reasons.push('最近提交距今 '+age+' 天')
+    if(item.local) item.local.deletion=await deletionBasis(run,item,worktrees,base.oid,repo)
     item.recommendation={age,behind,reasons,score:(item.gone?40:0)+(partial||item.remotes.length?0:20)+(wt?10:0)+Math.min(15,Math.floor((age||0)/7))+Math.min(10,behind)}
     candidates.push(item)
   }
   await Promise.all(Array.from({length:only || report ? 1 : 4},worker))
   for (const rows of [review,blocked]) rows.sort((a,b)=>a.name.localeCompare(b.name))
   candidates.sort((a,b)=>b.recommendation.score-a.recommendation.score||a.name.localeCompare(b.name))
-  return {base:'origin/'+origin.defaultBranch,baseOid:base.oid,defaultBranch:origin.defaultBranch,checkedAt:Date.now(),candidates,review,blocked,partial,remotes,inventory:items}
+  return {base:'origin/'+origin.defaultBranch,baseOid:base.oid,defaultBranch:origin.defaultBranch,localDefault,trackingDefault,checkedAt:Date.now(),candidates,review,blocked,partial,remotes,inventory:items}
 }
 
 function identity({id,name,base,baseRef,local,remotes,detached}) {
   return JSON.stringify({id,name,base,baseRef,local,remotes,detached})
 }
 
-async function deleteReviewedBranch(repo,name,oid,report) {
-  const common=(await git(repo,['rev-parse','--git-common-dir'],report,'定位仓库配置')).trim()
-  const config=path.resolve(repo,common,'config'), lock=config+'.lock'
-  let locked=false,removed=false
-  try {
-    if((await fs.lstat(config)).isSymbolicLink())throw Error('仓库配置使用符号链接，请手动核对后清理。')
-    const mode=(await fs.stat(config)).mode
-    const handle=await fs.open(lock,'wx',mode)
-    locked=true
-    try { await handle.writeFile(await fs.readFile(config)); await handle.sync() } finally { await handle.close() }
-    // Git edits the prepared copy while the normal config lock excludes other writers.
-    let keys=''
-    try { keys=(await exec('git',['config','--file',lock,'--name-only','--get-regexp','^branch\\.'],{windowsHide:true,timeout:20000})).stdout }
-    catch(e) { if(e.code!==1)throw e }
-    const prefix='branch.'+name+'.'
-    if(keys.split(/\r?\n/).some(k=>k.startsWith(prefix) && !k.slice(prefix.length).includes('.'))) {
-      await exec('git',['config','--file',lock,'--remove-section','branch.'+name],{windowsHide:true,timeout:20000})
-    }
-    const trees=parseWorktrees(await git(repo,worktreeArgs,report,'复核分支占用'))
-    if(trees.some(w=>w.branch==='refs/heads/'+name))throw Error('分支正在被工作树使用，请重新审查。')
-    await git(repo,['update-ref','-d','refs/heads/'+name,oid],report,'删除已合并的本地 '+name)
-    removed=true
-    await fs.rename(lock,config)
-    locked=false
-  } catch(error) {
-    if(removed) error.completed=['本地分支已删除，配置清理未完成']
-    throw error
-  } finally { if(locked)await fs.unlink(lock).catch(()=>{}) }
-}
-
-async function removeCandidate(repo, protectedBranch, candidate, {report,remote=false,local=true}={}) {
+async function removeCandidate(repo, protectedBranch, candidate, {report,remote=false,local=true,beforeStep,onOperation}={}) {
   if(candidate.readOnly)throw Error('过期或不完整的记录仅供查看，请重新审查。')
   const result=await scanCleanup(repo,protectedBranch,{only:candidate.id,report})
   const current=result.candidates.find(item=>item.id===candidate.id)
@@ -312,9 +359,26 @@ async function removeCandidate(repo, protectedBranch, candidate, {report,remote=
   if (!current || identity(current)!==identity(candidate)) throw Error('分支、基准或工作区状态已变化，请重新审查。')
   if (typeof local!=='boolean' || (!local && !remote) || (local && !current.local && !remote)) throw Error('没有可清理的所选引用。')
   const completed=[]
-  async function execute(args,label) {
-    await git(repo,args,report,label)
-    completed.push(label)
+  async function execute(args,label,cwd=repo,operation) {
+    try{
+      await git(cwd,args,report,label)
+      completed.push(label)
+      onOperation?.(operation,'completed')
+    }catch(error){
+      let effect='unknown'
+      try{
+        if(operation?.kind==='local'){
+          try{await git(repo,['show-ref','--verify','--quiet',operation.ref],report,'核对失败后的本地引用');effect='present'}
+          catch(check){if(check.code===1)effect='absent_after_error';else throw check}
+          if(effect==='absent_after_error')completed.push('本地引用已消失，但 Git 返回失败；请核对分支配置')
+        }else if(operation?.kind==='remote'){
+          const rows=(await git(repo,['ls-remote','--refs','--',operation.remote,operation.ref],report,'核对失败后的远端引用')).trim().split(/\r?\n/).filter(Boolean)
+          effect=!rows.length?'absent_after_error':rows.some(row=>row.startsWith(operation.oid+'\t'))?'present':'changed'
+        }
+      }catch{}
+      onOperation?.(operation,'failed',error,effect)
+      throw error
+    }
   }
   try {
     const selected=Array.isArray(remote)?remote:[]
@@ -331,15 +395,19 @@ async function removeCandidate(repo, protectedBranch, candidate, {report,remote=
       if(!wt || wt===trees[0] || wt.locked || wt.prunable || wt.HEAD!==localRef.oid ||
         (current.detached ? !wt.detached : wt.branch!=='refs/heads/'+current.name) ||
         (await git(localRef.worktree,statusArgs,report,'复核工作树内容')).trim()) throw Error('工作树状态已变化，请重新审查。')
-      await execute(['worktree','remove','--',localRef.worktree],'移除工作树 '+localRef.worktree)
+      await beforeStep?.('worktree',current)
+      await execute(['worktree','remove','--',localRef.worktree],'移除工作树 '+localRef.worktree,repo,{kind:'worktree'})
     }
     if(localRef && !current.detached) {
+      await beforeStep?.('local',current)
       const oid=await git(repo,['rev-parse','--verify','refs/heads/'+current.name],report,'复核本地引用')
       if(oid.trim()!==localRef.oid) throw Error('本地分支状态已变化，请重新审查。')
-      if(localRef.upstream?.ahead) {
-        await deleteReviewedBranch(repo,current.name,localRef.oid,report)
-        completed.push('删除已合并的本地 '+current.name)
-      } else await execute(['branch','-d','--',current.name],'删除本地 '+current.name)
+      const basis=localRef.deletion
+      if(basis?.status!=='safe'||!basis.cwd||!basis.oid)throw Error(basis?.reason||'无法核实 Git 安全删除基准，请重新审查。')
+      const ref=basis.source==='head'?'HEAD':basis.ref
+      const checked=(await git(basis.cwd,['rev-parse','--verify',ref],report,'复核安全删除基准')).trim()
+      if(checked!==basis.oid)throw Error('Git 安全删除基准已变化，请重新审查。')
+      await execute(['branch','-d','--',current.name],'删除本地 '+current.name,basis.cwd,{kind:'local',ref:'refs/heads/'+current.name,oid:localRef.oid})
     }
     const targets=current.remotes.filter(r=>remote===true || selected.includes(r.remote))
     if(targets.length){
@@ -352,8 +420,9 @@ async function removeCandidate(repo, protectedBranch, candidate, {report,remote=
         (localRef && verified.local) || (!localRef && identity(verified)!==identity(current)))
         throw Error('默认分支、远端引用或工作树状态已变化，请重新审查。')
       for (const target of targets) {
+        await beforeStep?.('remote',current,target)
         const ref='refs/heads/'+current.name
-        await execute(['push','--porcelain','--no-follow-tags','--force-with-lease='+ref+':'+target.oid,'--',target.remote,':'+ref],'删除远端 '+target.remote+'/'+current.name)
+        await execute(['push','--porcelain','--no-follow-tags','--force-with-lease='+ref+':'+target.oid,'--',target.remote,':'+ref],'删除远端 '+target.remote+'/'+current.name,repo,{kind:'remote',remote:target.remote,ref,oid:target.oid})
       }
     }
   } catch(err) {

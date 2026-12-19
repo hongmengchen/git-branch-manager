@@ -6,6 +6,7 @@ const {setTimeout:delay}=require('node:timers/promises')
 const {scanCleanup,removeCandidate,diagnostic}=require('./cleanup.cjs')
 const {createTasks}=require('./cleanup-tasks.cjs')
 const cli=require('../cli.cjs')
+process.env.CODEX_HOME=path.join(os.tmpdir(),'gbm-review-no-codex-'+process.pid)
 
 async function fixture(t) {
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'review-test-'))
@@ -22,7 +23,7 @@ async function fixture(t) {
   return {root,remote,repo,wt,git,run}
 }
 
-test('merged local branch ahead of upstream is explained, revalidated and deleted by expected object',async t=>{
+test('merged local branch ahead of upstream is explained and kept until Git can safely delete it',async t=>{
   const {repo,git}=await fixture(t)
   git('switch','-c','topic');git('push','-u','origin','topic')
   git('commit','--allow-empty','-m','work')
@@ -30,15 +31,12 @@ test('merged local branch ahead of upstream is explained, revalidated and delete
   let scan=await scanCleanup(repo,'main')
   let candidate=scan.candidates.find(c=>c.name==='topic')
   assert.equal(candidate.local.upstream.ahead,1)
+  assert.equal(candidate.local.upstream.leading.status,'contained')
+  assert.equal(candidate.local.upstream.leading.commits.length,1)
+  assert.equal(candidate.local.deletion.status,'blocked')
   assert.match(candidate.recommendation.reasons.join(' '),/领先上游 1/)
   git('config','branch.topic.description','preserve until deletion')
   git('config','branch.topic-extra.description','keep')
-  const lock=path.join(repo,'.git','config.lock')
-  await fs.writeFile(lock,'other git operation')
-  await assert.rejects(removeCandidate(repo,'main',candidate))
-  assert.equal(await fs.readFile(lock,'utf8'),'other git operation')
-  assert.equal(git('config','branch.topic.description'),'preserve until deletion')
-  await fs.unlink(lock)
   git('push','origin','main:topic')
   await assert.rejects(removeCandidate(repo,'main',candidate),/变化/)
   assert(git('rev-parse','refs/heads/topic'))
@@ -49,6 +47,11 @@ test('merged local branch ahead of upstream is explained, revalidated and delete
   assert(git('rev-parse','refs/heads/topic'))
   scan=await scanCleanup(repo,'main')
   candidate=scan.candidates.find(c=>c.name==='topic')
+  await assert.rejects(removeCandidate(repo,'main',candidate),/安全删除/)
+  assert.equal(git('config','branch.topic.description'),'preserve until deletion')
+  git('push','origin','topic')
+  candidate=(await scanCleanup(repo,'main')).candidates.find(c=>c.name==='topic')
+  assert.equal(candidate.local.deletion.status,'safe')
   await removeCandidate(repo,'main',candidate)
   assert.throws(()=>git('rev-parse','--verify','refs/heads/topic'))
   assert.throws(()=>git('config','--get-regexp','^branch\\.topic\\.'))
@@ -72,7 +75,7 @@ test('ranking shares comparisons, treats squash as a hint and protects linked ch
   assert.equal(scan.candidates.length,13)
   assert.equal(commands.filter(c=>c.includes('ahead-behind:')).length,1)
   const supported=(()=>{try{git('for-each-ref','--format=%(ahead-behind:HEAD)','refs/heads/');return true}catch{return false}})()
-  assert.equal(commands.filter(c=>c.includes('rev-list')).length,supported?0:2)
+  assert.equal(commands.filter(c=>c.includes('rev-list')).length,supported?0:3)
   assert.match(scan.review.find(c=>c.name==='squashed').reason,/快照/)
   const detached=scan.blocked.find(c=>c.id.startsWith('worktree:'))
   assert(detached)

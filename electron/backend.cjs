@@ -15,6 +15,7 @@ const {parseRemote,listRemote,requestUrl}=require('./review-requests.cjs')
 const { failureLog, scanCleanup, diagnostic, parseWorktrees, identity } = require('./cleanup.cjs')
 const { createTasks } = require('./cleanup-tasks.cjs')
 const {scanProjects,planCleanup,validateSelection}=require('./cleanup-plan.cjs')
+const {remoteIdentity}=require('./repo-identity.cjs')
 const {readLogo,repoLogo}=require('./repo-logo.cjs')
 const { randomUUID } = require('node:crypto')
 
@@ -24,7 +25,7 @@ let config, settingsStore, branchIndex
 let settingsWriting = 0
 const state = { history: [], jobs: {} }
 
-exports.start = async ({ handle, emit, dir, cache, legacy }) => {
+exports.start = async ({ handle, emit, dir, cache, legacy, syncRunner }) => {
   const notify = () => {
     state.jobs = Object.fromEntries([...jobs].map(([key, job]) => [key, {
       running: job.running, busy: job.busy || job.pending, message: job.message,
@@ -55,14 +56,16 @@ exports.start = async ({ handle, emit, dir, cache, legacy }) => {
     job.busy = true; job.syncing = true; notify()
     try {
       let message
-      if (process.platform === 'win32') {
+      if(syncRunner)message=await syncRunner(repo)
+      else if (process.platform === 'win32') {
         await assertNoLegacySync()
         const base = path.dirname(__dirname)
         const { stdout } = await exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(base, 'electron', 'run-sync.ps1'), path.join(base, 'sync.ps1'), repo.path, repo.branch], { timeout: 120000, windowsHide: true, maxBuffer: 1024 * 1024 })
         message = stdout.trim() || '检查完成。'
       } else message = await syncBranch(repo.path, repo.branch)
+      message = require('./cleanup.cjs').redact(message)
       job.syncResult = { message, time: new Date().toISOString() }; log(repo, message)
-    } catch (error) { const message = `检查失败：${error.killed ? '连接超时。' : (error.stderr || error.message).trim()}`; job.syncResult = { message, time: new Date().toISOString() }; log(repo, message) }
+    } catch (error) { const message = require('./cleanup.cjs').redact(`检查失败：${error.killed ? '连接超时。' : (error.stderr || error.message).trim()}`); job.syncResult = { message, time: new Date().toISOString() }; log(repo, message) }
     finally { job.busy = false; job.syncing = false; notify(); branchIndex?.refreshKnown(repo) }
   }
   const scheduler = createScheduler({ jobs, save, sync, log, notify })
@@ -71,14 +74,22 @@ exports.start = async ({ handle, emit, dir, cache, legacy }) => {
     if(source!=='terminal'&&!scheduled){scheduled=true;startScheduler()}
     return {config,state,platform:process.platform}
   })
-  async function choose(native){
+  async function choose(native,options={}){
     const result = await native("directory", { properties: ['openDirectory'], title: '选择 Git 仓库' })
     if (result.canceled) return null
     const info = await inspect(result.filePaths[0])
+    if(options.branch!==undefined && (typeof options.branch!=='string'||!info.branches.includes(options.branch)))throw Error('请选择有效的本地分支。')
+    const minutes=options.minutes===undefined?15:Number(options.minutes)
+    if(!Number.isInteger(minutes)||minutes<1||minutes>1440)throw Error('检查间隔须为 1–1440 分钟。')
     const existing = config.repos.find(r => process.platform === 'win32' ? r.path.toLowerCase() === info.root.toLowerCase() : r.path === info.root)
-    if (existing) return { repo: existing, branches: info.branches, config }
-    const repo = { path: info.root, branch: [info.defaultBranch, 'main', 'master', info.branches[0]].find(b => info.branches.includes(b)), minutes: 15, enabled: false }
-    config.repos.push(repo); await save(); log(repo, '仓库已添加，可以开始同步。')
+    if (existing) {
+      if(options.branch!==undefined||options.minutes!==undefined)await configureRepo({path:existing.path,branch:options.branch??existing.branch,minutes:options.minutes??existing.minutes})
+      return { repo: existing, branches: info.branches, config }
+    }
+    const repo = { path: info.root, branch: options.branch || [info.defaultBranch, 'main', 'master', info.branches[0]].find(b => info.branches.includes(b)), minutes, enabled: false }
+    config.repos.push(repo)
+    try{await save()}catch(error){config.repos=config.repos.filter(r=>r!==repo);throw error}
+    log(repo, '仓库已添加，可以开始同步。')
     branchIndex.refreshKnown(repo)
     return { repo, branches: info.branches, config }
   }
@@ -98,7 +109,7 @@ exports.start = async ({ handle, emit, dir, cache, legacy }) => {
     delete getRepo(folder).logoPath
     await save();notify()
   })
-  handle('terminal-add',(_,folder)=>choose(async()=>({filePaths:[path.resolve(folder)]})))
+  handle('terminal-add',(_,folder,options)=>choose(async()=>({filePaths:[path.resolve(folder)]}),options))
   handle('terminal-query',async (_,folder,kind)=>{
     const info=await inspect(path.resolve(folder))
     if(kind==='branches')return listBranches(info.root,info.defaultBranch)
@@ -115,8 +126,28 @@ exports.start = async ({ handle, emit, dir, cache, legacy }) => {
     const repo=getRepo(folder),job=getJob(repo)
     if(job.busy||job.pending)throw Error('正在检查，请稍候。')
     await sync(repo)
-    if(job.syncResult.message.startsWith('检查失败'))throw Error(job.syncResult.message)
-    return job.syncResult
+    const outcome=/^(?:检查失败|同步失败)/.test(job.syncResult.message)?'failed':/^已跳过/.test(job.syncResult.message)?'skipped':'succeeded'
+    return {...job.syncResult,outcome}
+  })
+  handle('terminal-start',async(_,folder,changes={})=>{
+    const repo=getRepo(folder),job=getJob(repo)
+    if(typeof changes.branch!=='string'||!changes.branch)throw Error('请明确指定要同步的本地分支。')
+    if(job.running){
+      if(repo.branch!==changes.branch||(changes.minutes!==undefined&&Number(changes.minutes)!==repo.minutes))throw Error('同步正在运行，请先停止后修改分支或间隔。')
+      job.keepAlive=true
+      return {repo:{...repo},running:true,alreadyRunning:true}
+    }
+    await configureRepo({path:repo.path,branch:changes.branch,minutes:changes.minutes??repo.minutes??15})
+    job.keepAlive=true
+    try{await scheduler.toggle(repo)}catch(error){job.keepAlive=false;throw error}
+    return {repo:{...repo},running:true,alreadyRunning:false,notice:'已启动定时同步；首次检查结果请通过 status 查看。'}
+  })
+  handle('terminal-stop',async(_,folder)=>{
+    const repo=getRepo(folder),job=getJob(repo)
+    if(job.running)await scheduler.toggle(repo)
+    else if(repo.enabled){const previous=repo.enabled;repo.enabled=false;try{await save()}catch(error){repo.enabled=previous;throw error}}
+    job.keepAlive=false;notify()
+    return {repo:{...repo},running:false,notice:'已停止后续定时检查；正在进行的检查不会被终止。'}
   })
   handle('inspect', async (native, folder) => inspect(getRepo(folder).path))
   handle('branches', async (native, folder, base, force) => {
@@ -257,27 +288,28 @@ exports.start = async ({ handle, emit, dir, cache, legacy }) => {
     catch(e) { throw Error((e.failure || diagnostic(e)).output) }
   })
   async function cleanupProtection(){
-    const protectedBranches={},protectedByCommon={},unresolvedManaged=[]
-    for(const repo of config.repos){
+    const protectedBranches={},protectedByCommon={},unresolvedManaged=[],managedRepos=[]
+    const cache=new Map()
+    for(const [index,repo] of config.repos.entries()){
       const key=projectKey(repo.path)
-      protectedBranches[key]=[repo.branch].filter(Boolean)
+      protectedBranches[key]=[...new Set([...(protectedBranches[key]||[]),repo.branch].filter(Boolean))]
+      const identity=await remoteIdentity(repo.path,'origin',{cache})
+      managedRepos.push({path:key,branch:repo.branch||'',enabled:repo.enabled===true,identity:identity.status==='known'?identity.identity:null})
+      const reasons=[]
+      if(identity.status!=='known')reasons.push('identity-unknown')
       try{
         const common=projectKey(await git(repo.path,['rev-parse','--path-format=absolute','--git-common-dir']))
         protectedByCommon[common]=[...new Set([...(protectedByCommon[common]||[]),repo.branch].filter(Boolean))]
-      }catch{unresolvedManaged.push(repo.path)}
+      }catch{reasons.push('common-dir-unknown')}
+      if(reasons.length)unresolvedManaged.push({index:index+1,reasons})
     }
-    return {protectedBranches,protectedByCommon,unresolvedManaged}
+    return {protectedBranches,protectedByCommon,unresolvedManaged,managedRepos}
   }
   async function batchScan(projects,options={}){
     if(!Array.isArray(projects)||projects.length>128||!Array.isArray(options.roots||[])||(options.roots||[]).length>16||
       typeof (options.prs??false)!=='boolean')throw Error('项目或扫描范围无效')
     const guard=await cleanupProtection()
-    const scan=await scanProjects(projects,{...options,...guard})
-    if(guard.unresolvedManaged.length){
-      scan.warnings=['无法核实部分已关注仓库的关联：'+guard.unresolvedManaged.join('、')]
-      for(const repo of scan.projects)for(const branch of repo.branches||[]){branch.state='unknown';branch.blockers.push('无法确认已关注仓库是否存在关联')}
-    }
-    return scan
+    return scanProjects(projects,{...options,...guard})
   }
   handle('cleanup-scan-v2',(_,projects,options)=>batchScan(projects,options))
   handle('cleanup-plan-v2',async(_,projects,options,scope)=>planCleanup(await batchScan(projects,options),scope))
@@ -288,29 +320,48 @@ exports.start = async ({ handle, emit, dir, cache, legacy }) => {
     if(guard.unresolvedManaged.length)throw Error('无法核实已关注仓库是否关联，请修复后重新审查。')
     const selectedCommons=new Set()
     for(const c of selected)selectedCommons.add(projectKey(await git(c.project,['rev-parse','--path-format=absolute','--git-common-dir'])))
+    const selectedIdentities=new Set(selected.flatMap(c=>{
+      const project=plan.projects.find(p=>projectKey(p.path)===projectKey(c.project))
+      return [project?.identity?.identity,...(project?.remoteChecks||[]).filter(r=>options.remotes?.includes(r.remote)).map(r=>r.identity?.identity)].filter(Boolean)
+    }))
     const affected=[...new Set(selected.map(c=>c.project))].map(folder=>config.repos.find(r=>projectKey(r.path)===projectKey(folder))||{path:folder,branch:''})
     for(const repo of config.repos){
-      try{const common=projectKey(await git(repo.path,['rev-parse','--path-format=absolute','--git-common-dir']));if(selectedCommons.has(common)&&!affected.includes(repo))affected.push(repo)}catch{}
+      try{
+        const common=projectKey(await git(repo.path,['rev-parse','--path-format=absolute','--git-common-dir']))
+        const project=plan.projects.find(p=>projectKey(p.path)===projectKey(repo.path))
+        const managed=guard.managedRepos.find(item=>item.path===projectKey(repo.path))
+        const related=selectedIdentities.has(managed?.identity)||selectedIdentities.has(project?.identity?.identity)||(project?.remoteChecks||[]).some(remote=>selectedIdentities.has(remote.identity?.identity))
+        if((selectedCommons.has(common)||related)&&!affected.some(item=>projectKey(item.path)===projectKey(repo.path)))affected.push(repo)
+      }catch{}
     }
-    const locks=[...new Set(affected.map(getJob))]
-    if(locks.some(job=>job.busy||job.pending||job.running))throw Error('关联仓库正在同步或检查，请先停止并重新审查。')
+    const blocked=affected.filter(repo=>{const job=getJob(repo);return repo.enabled===true||job.busy||job.pending||job.running})
+    const locks=[...new Set(affected.filter(repo=>!blocked.includes(repo)).map(getJob))]
+    const busyPaths=blocked.map(repo=>projectKey(repo.path)),busyCommons=[],busyIdentities=[]
+    for(const repo of blocked){
+      try{busyCommons.push(projectKey(await git(repo.path,['rev-parse','--path-format=absolute','--git-common-dir'])))}catch{}
+      const project=plan.projects.find(p=>projectKey(p.path)===projectKey(repo.path))
+      const managed=guard.managedRepos.find(item=>item.path===projectKey(repo.path))
+      if(managed?.identity)busyIdentities.push(managed.identity)
+      if(project?.identity?.identity)busyIdentities.push(project.identity.identity)
+      for(const remote of project?.remoteChecks||[])if(remote.identity?.identity)busyIdentities.push(remote.identity.identity)
+    }
     for(const job of locks)job.busy=true
     notify()
     let background=false
-    const release=()=>{for(const job of locks)job.busy=false;for(const repo of affected)if(!config.repos.includes(repo))jobs.delete(repo.path);notify()}
+    const release=()=>{for(const job of locks)job.busy=false;for(const repo of affected)if(!blocked.includes(repo)&&!config.repos.includes(repo))jobs.delete(repo.path);notify()}
     try{
       const detail=selected.map(c=>[c.project,c.name,'基准 '+c.baseOid,...c.steps.filter(s=>s.kind!=='remote'||options.remotes.includes(s.remote)).map(s=>s.kind+' '+(s.ref||s.path||'')+(s.remote?' · '+s.remote:''))].join('\n')).join('\n\n')
       const answer=await native('confirm',{type:'warning',title:'审查跨仓库清理',
         message:'确认执行所选清理计划？执行前会逐项重新核对。',detail:require('./cleanup.cjs').redact(detail),
         buttons:['取消','确认清理'],defaultId:0,cancelId:0,noLink:true})
       if(answer?.response!==1)throw Error('已取消，本次未删除 Git 资源。')
-      if(options.scope!=='local'){
+      if(options.remotes?.length){
         const remote=await native('confirm',{type:'warning',title:'确认远端删除',
           message:'确认删除所选远端分支？本地步骤先执行，远端失败时本地步骤不会自动撤销。',
           detail:options.remotes.join('、'),buttons:['取消','确认删除远端'],defaultId:0,cancelId:0,noLink:true})
         if(remote?.response!==1)throw Error('已取消，本次未删除 Git 资源。')
       }
-      const started=tasks.startPlan(plan,{ids:options.ids,scope:options.scope,remotes:options.remotes||[],...guard})
+      const started=tasks.startPlan(plan,{ids:options.ids,scope:options.scope,remotes:options.remotes||[],...guard,busyPaths,busyCommons,busyIdentities})
       if(options.background===true){
         background=true
         started.done.catch(()=>{}).finally(release)
@@ -336,7 +387,7 @@ exports.start = async ({ handle, emit, dir, cache, legacy }) => {
     if (candidates.some(c=>!c || c.readOnly || c.local?.worktree || job.cleanup.unavailable || (!remote && !c.local))) throw Error('清理范围已变化或工作树活动状态未知，请重新审查。')
     // Legacy single-repository UI enters the same review and execution path.
     const scope=remote?'both':'local'
-    const scan=await batchScan([...new Set([folder,...config.repos.map(r=>r.path)])],{roots:[],prs:true})
+    const scan=await batchScan([folder],{roots:[],prs:true})
     const plan=planCleanup(scan,scope)
     const chosen=candidates.map(old=>plan.candidates.find(c=>projectKey(c.project)===projectKey(folder)&&c.sourceId===old.id))
     if(chosen.some((c,i)=>!c||identity(c.snapshot)!==identity(candidates[i])||c.blockers.length))throw Error('候选、关联检出或合并请求状态已变化，请使用跨仓库清理重新审查。')
@@ -382,22 +433,27 @@ exports.start = async ({ handle, emit, dir, cache, legacy }) => {
       return outcome
     } finally { job.busy = false; notify() }
   })
-  handle('configure', async (native, changes) => {
+  async function configureRepo(changes) {
     const repo = getRepo(changes.path), job = getJob(repo)
     if (job.running || job.busy || job.pending) throw new Error('请先停止此仓库的同步，等待当前检查结束。')
     const info = await inspect(repo.path)
     if (!info.branches.includes(changes.branch)) throw new Error('请选择有效的本地分支。')
     const minutes = Number(changes.minutes)
     if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) throw new Error('检查间隔须为 1–1440 分钟。')
-    Object.assign(repo, { branch: changes.branch, minutes }); await save(); notify(); return { ...repo }
-  })
+    const previous={branch:repo.branch,minutes:repo.minutes}
+    Object.assign(repo, { branch: changes.branch, minutes })
+    try{await save()}catch(error){Object.assign(repo,previous);throw error}
+    notify(); return { ...repo }
+  }
+  handle('configure', async (native, changes) => configureRepo(changes))
   handle('remove', async (native, folder) => {
     const repo = getRepo(folder), job = getJob(repo)
     if (job.running || job.busy || job.pending) throw new Error('请先停止此仓库的同步，等待当前检查结束。')
     config.repos = config.repos.filter(r => r !== repo); jobs.delete(folder); await save(); notify(); return config
   })
   handle('toggle', async (native, folder) => {
-    await scheduler.toggle(getRepo(folder))
+    const repo=getRepo(folder);await scheduler.toggle(repo)
+    if(!getJob(repo).running)getJob(repo).keepAlive=false
   })
   handle('sync', async (native, folder) => { const repo = getRepo(folder); if (getJob(repo).busy) throw new Error('正在检查，请稍候。'); sync(repo) })
 
@@ -436,5 +492,5 @@ exports.start = async ({ handle, emit, dir, cache, legacy }) => {
     }, 60000).unref()
     }
     notify()
-    return () => tasks.busy() || settingsWriting > 0 || [...jobs.values()].some(job => job.busy || job.pending)
+    return () => tasks.busy() || settingsWriting > 0 || [...jobs.values()].some(job => job.busy || job.pending || (job.running&&job.keepAlive))
 }
