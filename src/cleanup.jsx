@@ -1,13 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { Copy, Check, ArrowLeft, ArrowRight, CheckCircle2, CircleAlert, Cloud, FolderGit2, ListChecks, RefreshCw, Terminal, X } from 'lucide-react'
+import { Copy, Check, ArrowLeft, ArrowRight, CheckCircle2, CircleAlert, Cloud, FolderGit2, RefreshCw, Terminal, X } from 'lucide-react'
 import { api } from './api.js'
 import './cleanup.css'
 
-const leaf = path => path?.split(/[\\/]/).filter(Boolean).at(-1) || path
-const time = ms => new Date(ms).toLocaleTimeString('zh-CN', {hour12:false})
-const status = {waiting:'排队中', running:'进行中', done:'已完成', failed:'失败', skipped:'已跳过', interrupted:'状态待核对'}
-const summary = t => t.interrupted ? '已中断' : !t.ended ? '清理中' : t.failed ? t.failed+' 项失败' : t.skipped ? t.skipped+' 项已跳过' : '清理完成'
-const percent = task => Math.round(100 * task.processed / task.total)
+import {leaf,time,status,summary,percent,Progress} from './task-progress'
+export {TaskDock} from './task-progress'
+
 const scope = (item,remote) => [
   item.local && !item.detached && '本地分支',item.local?.worktree && '工作树',
   ...(remote ? item.remotes.map(r=>'远端 '+r.remote) : [])
@@ -115,23 +113,6 @@ export function Cleanup({association,repo, job, onChange, visible, onStart }) {
         <button className="primary" disabled={!chosen.length||busy} onClick={()=>setReview(true)}>审查清理 {chosen.length||''}<ArrowRight size={14}/></button></>}
     </div>}
   </aside>
-}
-
-function Progress({task}) {
-  return <div className="task-meter" role="progressbar" aria-label="已处理" aria-valuemax={task.total} aria-valuemin={0} aria-valuenow={task.processed}>
-    <i style={{width:percent(task)+'%'}}/>
-  </div>
-}
-
-export function TaskDock({tasks,open}) {
-  if(!tasks.length)return null
-  const active=tasks.filter(t=>!t.ended)
-  const task=active[0]||tasks[0]
-  return <button className="task-dock" onClick={()=>open(task.id)} aria-label="查看清理任务">
-    <span><ListChecks size={15}/>{active.length>1?active.length+' 个清理任务':summary(task)}<b>{task.processed}/{task.total}</b></span>
-    {!task.ended && <Progress task={task}/>}
-    <small>{leaf(task.repo)} · {task.current?.name||'查看记录'}</small>
-  </button>
 }
 
 function CopyFailure({id,index}) {

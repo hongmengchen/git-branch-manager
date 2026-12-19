@@ -154,14 +154,30 @@ async function scanCleanup(repo, protectedBranch, { only, report, cache, retry }
   const protectedNames = new Set([...(Array.isArray(protectedBranch)?protectedBranch:[protectedBranch]),...states.map(s=>s.defaultBranch)])
   const worktrees = parseWorktrees(await run(worktreeArgs,'核对工作树'))
   const fields = '%(refname)%00%(objectname)%00%(committerdate:unix)%00%(tree)%00%(upstream:remotename)%00%(upstream:remoteref)'
-  const lines = await run(['for-each-ref','--format='+fields,'refs/heads/','refs/remotes/'])
+  // Batch the read-only same-base comparison. Remote-only tips and detached
+  // worktrees may be absent here. Never trust cached counts at deletion time.
+  const list = format => run(['for-each-ref','--format='+format,'refs/heads/','refs/remotes/'])
+  let lines
+  if (!only) {
+    try { lines = await list(fields+'%00%(ahead-behind:'+base.oid+')') }
+    catch (error) {
+      // Older Git lacks the atom. Do not swallow unrelated failures or cancellation.
+      if (error.killed || !/ahead-behind/i.test(error.stderr || '')) throw error
+    }
+  }
+  if (lines === undefined) lines = await list(fields)
+  const counts = new Map()
   const meta = new Map(), groups = new Map()
   function group(name) {
     if (!groups.has(name)) groups.set(name,{id:'branch:'+name,name,base:base.oid,baseRef:'origin/'+origin.defaultBranch,local:null,remotes:[]})
     return groups.get(name)
   }
   for (const line of lines.split(/\r?\n/).filter(Boolean)) {
-    const [ref,oid,stamp,tree,remote,upstream] = line.split('\0')
+    const [ref,oid,stamp,tree,remote,upstream,delta] = line.split('\0')
+    if (!only && /^\d+ \d+$/.test(delta)) {
+      const [ahead,behind] = delta.split(' ').map(Number)
+      if (Number.isSafeInteger(ahead) && Number.isSafeInteger(behind)) counts.set(oid,{ahead,behind})
+    }
     meta.set(oid,{stamp:Number(stamp)*1000,tree})
     if (!ref.startsWith('refs/heads/')) continue
     const item=group(ref.slice(11))
@@ -186,6 +202,7 @@ async function scanCleanup(repo, protectedBranch, { only, report, cache, retry }
   // Single-item revalidation stays sequential so each journal entry has a start and a finish.
   const pending=new Map()
   function comparison(oid) {
+    if (counts.has(oid)) return counts.get(oid)
     if (!pending.has(oid)) pending.set(oid,compare(oid))
     return pending.get(oid)
   }
