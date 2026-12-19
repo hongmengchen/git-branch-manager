@@ -8,7 +8,7 @@ app.disableHardwareAcceleration()
 const folder='C:\\demo\\design-system'
 const repo={path:folder,branch:'main',minutes:15,cleanupEnabled:true}
 const candidates=['fix/sidebar-spacing','feat/navigation','refactor/preview','release/2025'].map((name,i)=>({
-  name,id:'branch:'+name,local:i===3?null:{worktree:i===1?'C:\\demo\\worktrees\\navigation':''},remotes:i?[{remote:'origin'}]:[],
+  name,id:'branch:'+name,local:i===3?null:{worktree:i===1?'C:\\demo\\worktrees\\navigation':'',deletion:{status:'safe',reason:'已核实'}},remotes:i?[{remote:'origin'}]:[],
   recommendation:{behind:36-i*7,reasons:i?['已合并',...(i===1?['工作树干净']:[])]:['已合并','上游已删除','仅本地']}
 }))
 const cleanup={base:'origin/main',candidates,scanId:'scan1',scannedAt:Date.now(),review:[{name:'squash',reason:'与主线近期快照一致'}],blocked:[{name:'main',reason:'默认分支'}]}
@@ -36,8 +36,8 @@ ipcMain.handle('plugin',(event,method,...args)=>{
  if(method==='cleanup-plan-v2'){
    batchPlanArgs=args
    return {scope:args[2],discovery:{truncated:false,errors:[]},independentClones:[{remote:'example/demo',reason:'尚需比较',paths:[folder,'C:\\demo\\copy'],comparisons:[{path:folder,checkoutType:'independent-clone',changedRefs:[],stash:{count:0},hooks:{status:'known',files:[]},config:{status:'known',keys:[]},worktreeCount:1,worktrees:[]}]}],
-     projects:[{path:folder,status:'known',defaultBranch:'main',baseOid:'abc123',remoteChecks:[],pullRequests:{status:'known',items:[]},worktrees:[]}],
-     candidates:[{id:'one',project:folder,name:'merged',scope:args[2],referenceOid:'abc123',baseOid:'abc123',recommendation:'已合并',blockers:[],risk:[],steps:[{kind:'local'},{kind:'remote',remote:'origin'}]},{id:'two',project:folder,name:'busy',scope:args[2],referenceOid:'def456',baseOid:'abc123',recommendation:'占用',blockers:['工作树占用'],risk:[],steps:[{kind:'local'}]}]}
+     projects:[{path:folder,status:'known',defaultBranch:'main',baseOid:'abc123',remoteChecks:[],pullRequests:{status:'known',items:[]},worktrees:[{path:folder,main:true,branch:'main',oid:'abc123',merge:'merged',locked:false,activity:'unknown',modified:0,untracked:0,ignored:1,files:{ignored:[{path:'archive.bin',kind:'unidentified'}]},activityEvidence:{checkedAt:new Date().toISOString(),scope:'无记录不代表闲置',sources:[{source:'codex-index',status:'known',sessions:[{id:'session-fixture',updatedAt:1000}]}]}}]}],
+     candidates:[{id:'one',project:folder,name:'merged',scope:args[2],referenceOid:'abc123',baseOid:'abc123',recommendation:'已合并',blockers:[],risk:[],riskDetails:[{code:'ahead-of-upstream',status:'contained',count:1,commits:[{oid:'1234567890123456',subject:'已合入提交',includedInDefault:true}]}],steps:[{kind:'local'},{kind:'remote',remote:'origin'}]},{id:'two',project:folder,name:'busy',scope:args[2],referenceOid:'def456',baseOid:'abc123',recommendation:'占用',blockers:['工作树占用'],risk:[],steps:[{kind:'local'}]}]}
  }
  if(method==='cleanup-execute-v2'){
    batchExecuteArgs=args
@@ -80,6 +80,11 @@ app.whenReady().then(async()=>{
  await click('.multi-cleanup fieldset .primary')
  await wait("document.querySelector('.multi-repo')?.innerText.includes('merged')")
  assert.deepEqual(batchPlanArgs,[[folder],{roots:[],depth:3,prs:true},'both'])
+ await click('.multi-repo details summary')
+ assert(await js("document.querySelector('.multi-worktree').innerText.includes('archive.bin（未识别，保留）')"))
+ assert(await js("document.querySelector('.multi-worktree').innerText.includes('session-fixture')"))
+ assert(await js("document.querySelector('.multi-candidate').innerText.includes('已全部包含在默认分支')"))
+ await preview('-multi')
  assert(await js("document.querySelectorAll('.multi-candidate input')[1].disabled"),'occupied branches cannot be selected')
  await click('.multi-candidate input')
  assert(await js("document.querySelector('.multi-cleanup footer button').disabled"),'remote choice is mandatory')

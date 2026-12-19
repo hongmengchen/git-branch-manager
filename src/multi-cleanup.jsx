@@ -63,26 +63,42 @@ export function MultiCleanup({repos,current,onClose,onStart}){
         </section>}
         {plan.projects.map(project=><section className="multi-repo" key={project.path}><h3>{project.path}</h3>
           <p>{project.status==='known'?'已核验':'未知 / 已阻止'} · 默认分支 {project.defaultBranch||'未知'} · 基准 <code>{project.baseOid||'未知'}</code></p>
+          <p>本地主线 <code>{project.localDefault?.oid||'不存在或未知'}</code>{Number.isSafeInteger(project.localDefault?.behind)?' · 落后 '+project.localDefault.behind+' · 领先 '+project.localDefault.ahead:''}；远端跟踪引用 <code>{project.trackingDefault?.oid||'不存在或未知'}</code></p>
           {project.error&&<p className="error">{typeof project.error==='string'?project.error:project.error.message}</p>}
           {project.remoteChecks?.map(remote=><p key={remote.remote}>{remote.remote} · {remote.ok?'已核验 '+remote.defaultBranch:'未知 · '+remote.message} · {new Date(remote.at).toLocaleString()}</p>)}
           <p>合并请求：{({known:'已核实',unknown:'未知',not_requested:'未检查',not_applicable:'不适用'})[project.pullRequests?.status]||'未知'}</p>
           {project.pullRequests?.checks?.filter(check=>check.status==='unknown').map(check=><p className="multi-blocked" key={check.remote}>{check.remote} · {check.reason}</p>)}
           {project.pullRequests?.items?.map(pr=><p key={pr.id}>未完成 #{pr.id} · {pr.source} → {pr.target}</p>)}
-          <p>工作树：{project.worktrees?.length||0} · 活动状态无法可靠确认时保留</p>
+          <details><summary>逐项查看工作树（{project.worktrees?.length||0}）</summary>
+            {project.worktrees?.map(tree=><div key={tree.path} className="multi-worktree">
+              <strong>{tree.main?'主工作树':'关联工作树'} · {tree.path}</strong>
+              <p>分支 {tree.branch||'分离 HEAD'} · HEAD <code>{tree.oid||'未知'}</code> · 合并状态 {({merged:'已合入默认分支',unmerged:'未合入',unknown:'未知'})[tree.merge]||'未知'} · {tree.locked?'已锁定':'未锁定'}{tree.lockReason?' · '+tree.lockReason:''}</p>
+              <p>修改 {tree.modified??'未知'} · 未跟踪 {tree.untracked??'未知'} · 忽略 {tree.ignored??'未知'} · 活动状态未知，继续保留</p>
+              {Object.entries(tree.files||{}).map(([kind,files])=>files.length>0&&<p key={kind}>{({modified:'修改',untracked:'未跟踪',ignored:'忽略'})[kind]}：{files.map(file=>(file.from?file.from+' → ':'')+file.path+(file.kind==='common-cache'?'（常见缓存，仍需确认）':file.kind==='unidentified'?'（未识别，保留）':'')).join('；')}</p>)}
+              {tree.truncated&&<p>文件列表已截断，不能据此认定内容已保留。</p>}
+              <small>{tree.activityEvidence?.scope} · 检查时间 {tree.activityEvidence?.checkedAt||'未知'}</small>
+              {tree.activityEvidence?.sources?.filter(source=>source.source==='codex-index').map(source=><p key={source.source}>Codex 会话：{source.status==='known'?(source.sessions.map(session=>session.id+' · '+(session.updatedAt?new Date(session.updatedAt).toLocaleString():'时间未知')+(session.archived?' · 已归档':'')).join('；')||'未发现匹配记录'):source.reason||'未知'}{source.truncated?' · 已截断':''}</p>)}
+            </div>)}
+          </details>
           {(plan.candidates.filter(c=>c.project===project.path)).map(candidate=><label className="multi-candidate" key={candidate.id}>
             <input type="checkbox" disabled={busy||!!candidate.blockers.length} checked={selected.includes(candidate.id)} onChange={e=>{setSelected(e.target.checked?[...selected,candidate.id]:selected.filter(id=>id!==candidate.id));setRemotes([])}}/>
             <span><strong>{candidate.name}</strong><small>{candidate.recommendation||'未确认'}</small>
               <small>引用 {candidate.referenceOid||'未知'} · 基准 {candidate.baseOid||'未知'}</small>
+              {candidate.local?.upstream&&<small>上游 {candidate.local.upstream.remote}/{candidate.local.upstream.ref?.replace(/^refs\/heads\//,'')} · {({present:'存在',missing:'已删除',unknown:'未知'})[candidate.local.upstream.status]||'未知'}</small>}
+              {candidate.local?.deletion&&<small>Git 安全删除基准：{candidate.local.deletion.source==='upstream'?'上游':'工作树 HEAD'} · {candidate.local.deletion.oid||'未知'} · {candidate.local.deletion.reason}</small>}
+              {candidate.riskDetails?.map(risk=><span key={risk.code}><small>领先上游 {risk.count} 个提交 · {({contained:'已全部包含在默认分支',unmerged:'存在未合入提交',unknown:'无法确认'})[risk.status]||risk.status}</small>
+                {risk.commits?.map(commit=><code key={commit.oid}>{commit.oid.slice(0,12)} · {commit.subject} · {commit.includedInDefault?'已包含':'未包含'}</code>)}
+                {risk.truncated&&<small>提交列表已截断。</small>}</span>)}
               {candidate.worktree&&<code>{candidate.worktree}</code>}
               {candidate.occupiedElsewhere?.map(w=><code key={w.project+w.path}>其他检出占用 · {w.path} · 活动状态未知</code>)}
               <small>步骤：{candidate.steps.map(s=>s.kind==='worktree'?'工作树':s.kind==='local'?'本地分支':'远端 '+s.remote).join(' → ')||'无'}</small>
               {!!candidate.blockers.length&&<small className="multi-blocked">保留：{candidate.blockers.join('；')}</small>}
-              {!!candidate.risk.length&&<small>{candidate.risk.join('；')}</small>}
+              {!!candidate.risk?.length&&<small>{candidate.risk.join('；')}</small>}
             </span></label>)}
         </section>)}
       </>}
     </div>
     {plan&&<footer>{scope!=='local'&&<div><strong>单独选择远端：</strong>{remoteNames.map(name=><label key={name}><input type="checkbox" checked={remotes.includes(name)} onChange={e=>setRemotes(e.target.checked?[...remotes,name]:remotes.filter(x=>x!==name))}/>{name}</label>)}<p>本地步骤先执行；远端被拒绝时，已完成的本地步骤不会自动撤销。</p></div>}
-      <button className="primary" disabled={busy||!chosen.length||(scope!=='local'&&!remotes.length)} onClick={execute}>确认所选 {chosen.length} 项</button></footer>}
+      <button className="primary" disabled={busy||!chosen.length||(remoteNames.length>0&&!remotes.length)} onClick={execute}>确认所选 {chosen.length} 项</button></footer>}
   </section></div>
 }

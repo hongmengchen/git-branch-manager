@@ -10,6 +10,7 @@
 .multi-cleanup input:not([type=checkbox]),.multi-cleanup select{min-width:0;border:1px solid var(--line);border-radius:5px;padding:5px;background:var(--base);color:var(--ink)}
 .multi-projects{width:100%;display:grid;gap:6px;max-height:140px;overflow:auto}.multi-projects span{overflow-wrap:anywhere}
 .multi-repo,.multi-clones{margin-top:16px;padding-top:3px;border-top:1px solid var(--line)}
+.multi-worktree{padding:8px 0;overflow-wrap:anywhere}.multi-worktree code{font-size:11px}.multi-worktree small{display:block}
 .multi-candidate{align-items:flex-start!important;padding:9px 0;border-top:1px solid var(--line)}.multi-candidate input{margin-top:3px}
 .multi-candidate span{display:grid;gap:2px;overflow-wrap:anywhere}.multi-candidate small{margin:0}.multi-candidate code{font-size:11px}
 .multi-candidate .multi-blocked{color:var(--warn)}.multi-cleanup footer{border-bottom:0;border-top:1px solid var(--line);display:flex;gap:12px;align-items:center;justify-content:space-between}

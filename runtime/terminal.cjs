@@ -115,7 +115,7 @@ async function main(root,adapter){
  if(extra.length||![...adapter.commands,'tui'].includes(cmd))usage('未知命令，请使用 --help')
  if(o.project)o.project=require("node:fs").realpathSync.native(path.resolve(o.project))
  if(cmd==='tui'&&(o.json||!input.isTTY||!output.isTTY))usage('tui requires an interactive terminal')
- if(['sync','add'].includes(cmd)&&(!o.yes||!o.project))usage('同步需要明确指定 --project PATH --yes')
+ if(['sync','add','configure','start','stop'].includes(cmd)&&(!o.yes||!o.project))usage('仓库操作需要明确指定 --project PATH --yes')
  const client=await (adapter.connect||service)(root,manifest,o,cmd)
  if(cmd!=='tui')process.once('SIGINT',()=>{client.close();process.exit(130)})
  const api={...adapter,title:manifest.name,query:(name,opts)=>adapter.query(client.call,name,opts)}

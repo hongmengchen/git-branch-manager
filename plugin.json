@@ -48,6 +48,8 @@
     "terminal-query",
     "terminal-sync",
     "terminal-add",
+    "terminal-start",
+    "terminal-stop",
     "git.cleanup.preview",
     "git.cleanup.execute",
     "git.cleanup.roots",
