@@ -1,6 +1,6 @@
 {
   "productName": "Git Branch Manager 2",
-  "version": "2.0.0-beta.4",
+  "version": "2.0.0-beta.5",
   "identifier": "com.hongmengchen.v2.git-branch-manager",
   "build": {
     "frontendDist": "generated/web"
@@ -40,7 +40,12 @@
     }
   },
   "plugins": {
-    "updater": { "pubkey": "", "endpoints": [] }
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDc1M0Y4OUMxOTlGRTZBRUMKUldUc2F2Nlp3WWsvZFlTMUR2Z2JORHZHeFZ4YU9OQ0NUODQvN1RQTXowZ3BDcWRXZ2N5YnljYm0K",
+      "endpoints": [
+        "https://github.com/hongmengchen/git-branch-manager/releases/latest/download/latest.json"
+      ]
+    }
   },
   "bundle": {
     "active": true,
@@ -61,6 +66,7 @@
           "English"
         ]
       }
-    }
+    },
+    "createUpdaterArtifacts": true
   }
 }
