@@ -467,7 +467,7 @@ fn chrono_like_now() -> String {
 fn cli() -> Result<()> {
     let a: Vec<String> = env::args().skip(1).collect();
     if a.iter().any(|x| x == "--version") {
-        println!("2.0.0-beta.3");
+        println!("2.0.0-beta.4");
         return Ok(());
     }
     if a.iter().any(|x| x == "--help") {
