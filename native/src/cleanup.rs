@@ -260,6 +260,49 @@ pub(crate) fn build_cleanup_scan(root: &str, base_hint: &str) -> Result<Value, S
     }))
 }
 
+/// Text copied by the "copy failure" button next to a failed cleanup item.
+pub(crate) fn failure_log(task: &Value, index: Option<usize>) -> Result<String, String> {
+    let items = task
+        .get("items")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "该清理任务没有可复制的记录。".to_string())?;
+    let item = match index {
+        Some(i) => items
+            .get(i)
+            .ok_or_else(|| "找不到对应的清理记录。".to_string())?,
+        None => items
+            .iter()
+            .find(|x| x.get("status").and_then(Value::as_str) == Some("failed"))
+            .ok_or_else(|| "没有失败记录可复制。".to_string())?,
+    };
+    let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let mut out = Vec::new();
+    for (label, key) in [("分支", "name"), ("仓库", "repo"), ("工作树", "worktree"), ("状态", "status"), ("信息", "message")] {
+        let value = text(item, key);
+        if !value.is_empty() {
+            out.push(format!("{label}：{value}"));
+        }
+    }
+    if let Some(failure) = item.get("failure") {
+        for (label, key) in [("提示", "hint"), ("详情", "detail"), ("命令", "command")] {
+            let value = text(failure, key);
+            if !value.is_empty() {
+                out.push(format!("{label}：{value}"));
+            }
+        }
+    }
+    if let Some(done) = item.get("completed").and_then(Value::as_array) {
+        let names: Vec<&str> = done.iter().filter_map(Value::as_str).collect();
+        if !names.is_empty() {
+            out.push(format!("已完成：{}", names.join("、")));
+        }
+    }
+    if out.is_empty() {
+        return Err("该记录没有可复制的内容。".into());
+    }
+    Ok(out.join("\n"))
+}
+
 pub(crate) fn format_task_report(task: &Value) -> String {
     let mut out = Vec::new();
     let title = task.get("title").and_then(Value::as_str).unwrap_or("清理任务");

@@ -565,6 +565,28 @@ impl Service {
                     .cloned()
                     .ok_or_else(|| "找不到该清理任务记录。".into())
             }
+            "cleanup-copy" => {
+                let id = arg(args, 0)?;
+                let index = args.get(1).and_then(Value::as_u64).map(|i| i as usize);
+                let task = self
+                    .tasks
+                    .get(id)
+                    .ok_or_else(|| "找不到该清理任务记录。".to_string())?;
+                cleanup::copy_text_to_clipboard(&cleanup::failure_log(task, index)?)?;
+                Ok(json!(true))
+            }
+            "open-project" => {
+                // args: [repo, folder (repo or worktree), target]
+                let repo = arg(args, 0)?;
+                let folder = args
+                    .get(1)
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(repo);
+                let target = args.get(2).and_then(Value::as_str).unwrap_or("files");
+                extras::open_folder_target(folder, target)?;
+                Ok(json!(true))
+            }
             "cleanup-report-copy" => {
                 let id = arg(args, 0)?;
                 let task = self

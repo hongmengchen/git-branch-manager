@@ -14,6 +14,56 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const TEXT_LIMIT: usize = 1024 * 1024;
 const PREVIEW_LIMIT: usize = 20 * 1024 * 1024;
 
+/// Opens a repository / worktree folder in the file manager, Windows Terminal or VS Code.
+pub(crate) fn open_folder_target(path: &str, target: &str) -> Result<(), String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("项目路径为空".into());
+    }
+    let dir = Path::new(trimmed);
+    if !dir.is_dir() {
+        return Err(format!("项目目录不存在：{trimmed}"));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let quiet = |mut cmd: Command| {
+            cmd.creation_flags(CREATE_NO_WINDOW)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            cmd
+        };
+        match target {
+            "files" => {
+                let mut cmd = Command::new("explorer.exe");
+                cmd.arg(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+                cmd.spawn().map_err(|e| format!("无法打开文件管理器：{e}"))?;
+            }
+            "terminal" => {
+                let mut wt = Command::new("wt.exe");
+                wt.args(["-d", trimmed]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+                if wt.spawn().is_err() {
+                    let mut cmd = Command::new("cmd.exe");
+                    cmd.args(["/c", "start", "", "/d", trimmed, "cmd.exe"]);
+                    quiet(cmd).spawn().map_err(|e| format!("无法打开终端：{e}"))?;
+                }
+            }
+            "vscode" => {
+                let mut cmd = Command::new("cmd.exe");
+                cmd.args(["/c", "code", trimmed]);
+                quiet(cmd).spawn().map_err(|e| format!("无法打开 VS Code：{e}"))?;
+            }
+            _ => return Err(format!("不支持的打开方式：{target}")),
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = target;
+        Err("当前平台暂不支持此操作".into())
+    }
+}
+
 pub(crate) fn open_external_url(href: &str) -> Result<(), String> {
     let trimmed = href.trim();
     if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
