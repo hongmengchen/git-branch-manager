@@ -165,6 +165,42 @@ function App() {
       }
     } catch (e) { if (selection.current === current) { await refreshFiles(); setFileError(ipcMessage(e)) } }
   }
+  function applyBackendState(next) {
+    if (!next || typeof next !== 'object') return
+    if (next.jobs || next.history) setState(current => ({ ...current, ...next }))
+    if (Array.isArray(next.repos)) {
+      setRepos(next.repos)
+      setConfig(current => next.repos.find(repo => repo.path === current.path) ?? current)
+    }
+  }
+  async function runSync(path) {
+    setState(current => ({ ...current, jobs: { ...current.jobs, [path]: { ...(current.jobs?.[path] || {}), busy: true } } }))
+    try {
+      const result = await api.sync(path)
+      if (result?.state) applyBackendState(result.state)
+      else setState(current => ({ ...current, jobs: { ...current.jobs, [path]: { ...(current.jobs?.[path] || {}), busy: false } } }))
+    } catch (e) {
+      setState(current => ({ ...current, jobs: { ...current.jobs, [path]: { ...(current.jobs?.[path] || {}), busy: false } } }))
+      throw e
+    }
+  }
+  async function toggleSync(path) {
+    const next = await api.toggle(path)
+    if (next?.jobs) {
+      applyBackendState(next)
+      if (next.jobs?.[path]?.running) {
+        await runSync(path)
+      }
+    }
+  }
+  useEffect(() => {
+    const timers = repos
+      .filter(repo => repo.enabled && state.jobs?.[repo.path]?.running)
+      .map(repo => setInterval(() => {
+        runSync(repo.path).catch(e => setError(ipcMessage(e)))
+      }, Math.max(1, Number(repo.minutes) || 15) * 60_000))
+    return () => timers.forEach(clearInterval)
+  }, [repos.map(r => `${r.path}:${r.enabled}:${r.minutes}`).join('|')])
   async function action(fn) { setError(''); try { await fn() } catch (e) { setError(ipcMessage(e)) } }
   async function selectRepo(repo) { const current = ++selection.current; setPage('sync'); setError(''); setConfig(repo); setBranches([]); try { const info = await api.inspect(repo.path); if (selection.current === current) setBranches(info.branches) } catch (e) { if (selection.current === current) setError('无法打开仓库：' + ipcMessage(e)) } }
   async function choose() { await action(async () => { const result = await api.choose(); if (result) { selection.current++; setPage('sync'); setRepos(result.config.repos); setConfig(result.repo); setBranches(result.branches) } }) }
@@ -214,7 +250,7 @@ function App() {
           <label>当前仓库</label><div className="repo-select"><div className="folder-icon"><RepoLogo logo={logos[config.path]} size={21}/></div><div className="repo-text"><strong>{name || '添加一个本地仓库'}</strong><span title={config.path}>{config.path || '从左侧添加 Git 仓库'}</span></div>{config.path && <button className="secondary" disabled={locked} onClick={remove}>移除</button>}</div>
           <div className="repo-logo-actions"><button type="button" onClick={chooseLogo}>选择 Logo</button>{config.logoPath&&<button type="button" onClick={resetLogo}>恢复自动识别</button>}<span>{logos[config.path]?.customUnavailable?'自定义 Logo 不可用，已尝试自动识别':logos[config.path]?.source==='custom'?'自定义 Logo':logos[config.path]?.source==='auto'?'已自动识别 Logo':'未找到 Logo，使用默认图标'}</span></div>
           <div className="fields"><div><label htmlFor="branch">目标分支</label><div className="select-wrap"><GitBranch size={16}/><select id="branch" disabled={!config.path || locked} value={config.branch} onChange={e => save({...config, branch:e.target.value})}>{branches.length === 0 && <option value="">选择仓库后显示</option>}{branches.map(b => <option key={b} value={b}>{b}</option>)}</select><ChevronDown size={15}/></div></div><div><label htmlFor="interval">检查间隔</label><div className="select-wrap"><Clock3 size={16}/><select id="interval" disabled={!config.path || locked} value={config.minutes} onChange={e => save({...config, minutes:Number(e.target.value)})}>{[1,5,15,30,60,120,360,720,1440].map(n => <option value={n} key={n}>{n < 60 ? `${n} 分钟` : `${n/60} 小时`}</option>)}</select><ChevronDown size={15}/></div></div></div>
-          <div className="actions"><button className="primary" disabled={!config.path || (job.busy && !job.running)} onClick={() => action(() => api.toggle(config.path))}>{job.running ? <Square size={15} fill="currentColor"/> : <Play size={16} fill="currentColor"/>}{job.running ? '停止定时同步' : '开始定时同步'}</button><button className="secondary" disabled={!config.path || job.busy} onClick={() => action(() => api.sync(config.path))}><RefreshCw size={16} className={job.busy ? 'spin' : ''}/>立即检查</button></div>
+          <div className="actions"><button className="primary" disabled={!config.path || (job.busy && !job.running)} onClick={() => action(() => toggleSync(config.path))}>{job.running ? <Square size={15} fill="currentColor"/> : <Play size={16} fill="currentColor"/>}{job.running ? '停止定时同步' : '开始定时同步'}</button><button className="secondary" disabled={!config.path || job.busy} onClick={() => action(() => runSync(config.path))}><RefreshCw size={16} className={job.busy ? 'spin' : ''}/>立即检查</button></div>
         </section>}
         {error && <div className="error"><AlertCircle size={16}/>{error}</div>}
         {page==='changes' && config.path && <section className="changes"><div className="activity-heading"><div><h2>工作区变更</h2><p>有未提交或未跟踪的文件时，同步会跳过。</p></div><button className="secondary" onClick={refreshFiles}><RefreshCw size={14}/>刷新</button></div>

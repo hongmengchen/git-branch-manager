@@ -32,6 +32,8 @@ struct Settings {
     #[serde(default)]
     repos: Vec<Repo>,
     #[serde(default)]
+    history: Vec<Value>,
+    #[serde(default)]
     updates: Value,
 }
 
@@ -41,6 +43,38 @@ struct Service {
 }
 
 impl Service {
+    fn now_ms() -> u64 {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64
+    }
+    fn state_payload(&self) -> Value {
+        let mut jobs = serde_json::Map::new();
+        for r in &self.settings.repos {
+            jobs.insert(
+                r.path.clone(),
+                json!({"running": r.enabled, "busy": false}),
+            );
+        }
+        json!({
+            "repos": self.settings.repos,
+            "history": self.settings.history,
+            "jobs": jobs,
+        })
+    }
+    fn push_history(&mut self, repo: &str, message: impl Into<String>) {
+        self.settings.history.insert(
+            0,
+            json!({
+                "repo": repo,
+                "message": message.into(),
+                "time": Self::now_ms(),
+            }),
+        );
+        self.settings.history.truncate(100);
+    }
     fn new() -> Result<Self> {
         let root = env::var_os("HMCK_V2_ROOT")
             .map(PathBuf::from)
@@ -269,9 +303,12 @@ impl Service {
     }
     fn handle(&mut self, method: &str, args: &[Value]) -> Result<Value> {
         match method {
-            "initial" => Ok(
-                json!({"config":self.settings,"state":{"history":[],"jobs":{}},"platform":"windows"}),
-            ),
+            "initial" => Ok(json!({
+                "config": self.settings,
+                "state": self.state_payload(),
+                "platform": "windows"
+            })),
+            "state" => Ok(self.state_payload()),
             "inspect" => self.inspect(arg(args, 0)?),
             "branches" => self.branch_rows(
                 arg(args, 0)?,
@@ -327,6 +364,16 @@ impl Service {
                     }
                 }
                 let value = changed.ok_or_else(|| "找不到该仓库。".to_string())?;
+                if method == "toggle" {
+                    let msg = if value.enabled {
+                        format!("已开始定时同步（每 {} 分钟）", value.minutes.max(1))
+                    } else {
+                        "已停止定时同步".to_string()
+                    };
+                    self.push_history(&value.path, msg);
+                    self.save()?;
+                    return Ok(self.state_payload());
+                }
                 self.save()?;
                 Ok(json!(value))
             }
@@ -410,8 +457,18 @@ impl Service {
                     .map_err(|_| "已有另一个 Git 同步任务正在运行，请稍候。".to_string())?;
                 let result = self.command(&root, ["fetch", "--prune", "--quiet"].as_slice(), false);
                 let _ = lock_file.unlock();
-                result?;
-                Ok(json!({"message":"检查完成。","time":chrono_like_now()}))
+                match result {
+                    Ok(_) => {
+                        self.push_history(&repo.path, format!("检查完成（{}）", repo.branch));
+                        self.save()?;
+                        Ok(json!({"message":"检查完成。","time":chrono_like_now(),"state":self.state_payload()}))
+                    }
+                    Err(e) => {
+                        self.push_history(&repo.path, format!("检查失败：{e}"));
+                        let _ = self.save();
+                        Err(e)
+                    }
+                }
             }
             "terminal-start" | "terminal-stop" | "cleanup-execute-v2" | "git.cleanup.execute" => {
                 Ok(json!({"status":"unsupported","message":"该操作需要在确认面板中执行。"}))
@@ -467,7 +524,7 @@ fn chrono_like_now() -> String {
 fn cli() -> Result<()> {
     let a: Vec<String> = env::args().skip(1).collect();
     if a.iter().any(|x| x == "--version") {
-        println!("2.0.0-beta.4");
+        println!("2.0.2");
         return Ok(());
     }
     if a.iter().any(|x| x == "--help") {
