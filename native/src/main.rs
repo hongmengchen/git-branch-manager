@@ -441,6 +441,70 @@ impl Service {
                 }
                 Ok(json!(out))
             }
+            "repo-logos" => {
+                let mut out = Vec::new();
+                for repo in &self.settings.repos {
+                    let root = Path::new(&repo.path);
+                    let mut found: Option<(String, &'static str)> = None;
+                    let mut custom_unavailable = false;
+                    if let Some(custom) = repo.logo_path.as_deref().filter(|s| !s.is_empty()) {
+                        let p = Path::new(custom);
+                        if let Some(url) = read_logo_data_url(p) {
+                            found = Some((url, "custom"));
+                        } else {
+                            custom_unavailable = true;
+                        }
+                    }
+                    if found.is_none() {
+                        for rel in [
+                            "assets/icon.png",
+                            "assets/logo.svg",
+                            "assets/logo.png",
+                            "public/favicon.svg",
+                            "public/favicon.png",
+                            "public/logo.svg",
+                            "public/logo.png",
+                            "docs/logo.svg",
+                            "favicon.svg",
+                            "favicon.png",
+                            "logo.svg",
+                            "logo.png",
+                            "icon.png",
+                        ] {
+                            if let Some(url) = read_logo_data_url(&root.join(rel)) {
+                                found = Some((url, "auto"));
+                                break;
+                            }
+                        }
+                    }
+                    match found {
+                        Some((url, source)) => out.push(json!({
+                            "path": repo.path,
+                            "url": url,
+                            "source": source,
+                            "customUnavailable": custom_unavailable,
+                        })),
+                        None => out.push(json!({
+                            "path": repo.path,
+                            "url": Value::Null,
+                            "source": "none",
+                            "customUnavailable": custom_unavailable,
+                        })),
+                    }
+                }
+                Ok(json!(out))
+            }
+            "reset-repo-logo" => {
+                let f = arg(args, 0)?;
+                let target = f.replace('\\', "/").to_ascii_lowercase();
+                for repo in &mut self.settings.repos {
+                    if repo.path.replace('\\', "/").to_ascii_lowercase() == target {
+                        repo.logo_path = None;
+                    }
+                }
+                self.save()?;
+                Ok(json!(true))
+            }
             "sync" | "terminal-sync" => {
                 let f = arg(args, 0)?;
                 let repo = self.repo(f)?;
@@ -455,16 +519,16 @@ impl Service {
                 lock_file
                     .try_lock_exclusive()
                     .map_err(|_| "已有另一个 Git 同步任务正在运行，请稍候。".to_string())?;
-                let result = self.command(&root, ["fetch", "--prune", "--quiet"].as_slice(), false);
+                let result = self.run_branch_sync(&root, &repo.branch);
                 let _ = lock_file.unlock();
                 match result {
-                    Ok(_) => {
-                        self.push_history(&repo.path, format!("检查完成（{}）", repo.branch));
+                    Ok(msg) => {
+                        self.push_history(&repo.path, msg.clone());
                         self.save()?;
-                        Ok(json!({"message":"检查完成。","time":chrono_like_now(),"state":self.state_payload()}))
+                        Ok(json!({"message": msg, "time": chrono_like_now(), "state": self.state_payload()}))
                     }
                     Err(e) => {
-                        self.push_history(&repo.path, format!("检查失败：{e}"));
+                        self.push_history(&repo.path, format!("同步失败：{e}"));
                         let _ = self.save();
                         Err(e)
                     }
@@ -524,7 +588,7 @@ fn chrono_like_now() -> String {
 fn cli() -> Result<()> {
     let a: Vec<String> = env::args().skip(1).collect();
     if a.iter().any(|x| x == "--version") {
-        println!("2.0.2");
+        println!("2.0.3");
         return Ok(());
     }
     if a.iter().any(|x| x == "--help") {
@@ -554,6 +618,108 @@ fn cli() -> Result<()> {
     }
     Ok(())
 }
+impl Service {
+    fn git_text(&self, root: &str, args: &[&str]) -> Result<String> {
+        let out = self.command(root, args, true)?;
+        Ok(String::from_utf8_lossy(&out).trim().to_string())
+    }
+    fn run_branch_sync(&self, root: &str, branch: &str) -> Result<String> {
+        let before = self
+            .git_text(root, &["rev-parse", "--short", "HEAD"])
+            .unwrap_or_default();
+        let current = self
+            .git_text(root, &["branch", "--show-current"])
+            .unwrap_or_default();
+        self.command(root, ["fetch", "--prune", "origin"].as_slice(), false)?;
+        let remote_ref = format!("origin/{branch}");
+        let Ok(counts_raw) =
+            self.git_text(root, &["rev-list", "--left-right", "--count", &format!("HEAD...{remote_ref}")])
+        else {
+            return Ok(format!("已拉取远端（未找到 {remote_ref}）"));
+        };
+        let parts: Vec<usize> = counts_raw
+            .split_whitespace()
+            .filter_map(|s| s.parse().ok())
+            .collect();
+        let (ahead, behind) = (
+            parts.first().copied().unwrap_or(0),
+            parts.get(1).copied().unwrap_or(0),
+        );
+        if ahead == 0 && behind == 0 {
+            return Ok(format!("已是最新（{branch} @ {before}）"));
+        }
+        if behind == 0 && ahead > 0 {
+            return Ok(format!("本地领先 {ahead} 个提交（{branch} @ {before}，未推送）"));
+        }
+        if current != branch {
+            return Ok(format!(
+                "已拉取，{branch} 落后 {behind} 个提交（当前分支为 {current}，未自动合并）"
+            ));
+        }
+        if ahead > 0 {
+            return Ok(format!(
+                "与远程分叉（领先 {ahead} / 落后 {behind}，未自动合并）"
+            ));
+        }
+        let dirty = self
+            .git_text(root, &["status", "--porcelain"])
+            .unwrap_or_default();
+        if !dirty.is_empty() {
+            return Ok(format!(
+                "已拉取，落后 {behind} 个提交（工作区有未提交变更，未自动合并）"
+            ));
+        }
+        self.command(root, ["merge", "--ff-only", &remote_ref].as_slice(), false)?;
+        let after = self
+            .git_text(root, &["rev-parse", "--short", "HEAD"])
+            .unwrap_or_default();
+        Ok(format!(
+            "已同步 {branch}（{before} → {after}，快进 {behind} 个提交）"
+        ))
+    }
+}
+
+fn read_logo_data_url(path: &Path) -> Option<String> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > 2 * 1024 * 1024 {
+        return None;
+    }
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "png" => "image/png",
+        "svg" => "image/svg+xml",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "ico" => "image/x-icon",
+        _ => return None,
+    };
+    let bytes = fs::read(path).ok()?;
+    Some(format!("data:{mime};base64,{}", encode_base64(&bytes)))
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as usize;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as usize;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as usize;
+        out.push(TABLE[b0 >> 2] as char);
+        out.push(TABLE[((b0 & 0x03) << 4) | (b1 >> 4)] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((b1 & 0x0f) << 2) | (b2 >> 6)] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[b2 & 0x3f] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
 fn main() {
     let result = if env::args().len() > 1 {
         cli()
