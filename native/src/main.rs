@@ -1,3 +1,6 @@
+mod cleanup;
+mod extras;
+
 use fs2::FileExt;
 use harness_native_plugin::{run, Handler, Result};
 use serde::{Deserialize, Serialize};
@@ -40,6 +43,8 @@ struct Settings {
 struct Service {
     dir: PathBuf,
     settings: Settings,
+    scans: std::collections::HashMap<String, Value>,
+    tasks: std::collections::HashMap<String, Value>,
 }
 
 impl Service {
@@ -53,10 +58,11 @@ impl Service {
     fn state_payload(&self) -> Value {
         let mut jobs = serde_json::Map::new();
         for r in &self.settings.repos {
-            jobs.insert(
-                r.path.clone(),
-                json!({"running": r.enabled, "busy": false}),
-            );
+            let mut job = json!({"running": r.enabled, "busy": false});
+            if let Some(scan) = self.scans.get(&r.path) {
+                job["cleanup"] = scan.clone();
+            }
+            jobs.insert(r.path.clone(), job);
         }
         json!({
             "repos": self.settings.repos,
@@ -91,7 +97,12 @@ impl Service {
             }
             Err(e) => return Err(err(e)),
         };
-        Ok(Self { dir, settings })
+        Ok(Self {
+            dir,
+            settings,
+            scans: std::collections::HashMap::new(),
+            tasks: std::collections::HashMap::new(),
+        })
     }
     fn save(&self) -> Result<()> {
         atomic_write(&self.dir.join("settings.json"), &self.settings)
@@ -424,7 +435,7 @@ impl Service {
                 }
                 Ok(json!(added))
             }
-            "cleanup-review" | "cleanup-scan-v2" | "cleanup-plan-v2" => {
+            "cleanup-review" | "cleanup-scan-v2" => {
                 let projects = args
                     .get(0)
                     .and_then(Value::as_array)
@@ -440,6 +451,332 @@ impl Service {
                     }
                 }
                 Ok(json!(out))
+            }
+            "cleanup-refresh" => {
+                let f = arg(args, 0)?;
+                let repo = self.repo(f)?;
+                let root = self.root(&repo.path)?;
+                let scan = cleanup::build_cleanup_scan(&root, &repo.branch)?;
+                self.scans.insert(repo.path.clone(), scan);
+                Ok(self.state_payload())
+            }
+            "cleanup-confirm" => {
+                let f = arg(args, 0)?;
+                let ids: Vec<String> = args
+                    .get(1)
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(String::from)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let include_remote = args.get(3).and_then(Value::as_bool).unwrap_or(false);
+                let repo = self.repo(f)?;
+                let root = self.root(&repo.path)?;
+                let scan = self
+                    .scans
+                    .get(&repo.path)
+                    .cloned()
+                    .unwrap_or_else(|| cleanup::build_cleanup_scan(&root, &repo.branch).unwrap_or(json!({})));
+                let candidates = scan
+                    .get("candidates")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let mut items = Vec::new();
+                let mut ok_count = 0usize;
+                let mut fail_count = 0usize;
+                for c in candidates {
+                    let cid = c.get("id").and_then(Value::as_str).unwrap_or("");
+                    if !ids.iter().any(|x| x == cid) {
+                        continue;
+                    }
+                    let name = c.get("name").and_then(Value::as_str).unwrap_or("");
+                    if c.get("local").is_some_and(|v| !v.is_null()) {
+                        match cleanup::git_run(&root, &["branch", "-d", name]) {
+                            Ok(_) => {
+                                ok_count += 1;
+                                items.push(json!({"name": name, "scope": "local", "status": "done", "message": "已删除本地分支"}));
+                            }
+                            Err(e) => {
+                                fail_count += 1;
+                                items.push(json!({"name": name, "scope": "local", "status": "failed", "message": e}));
+                                continue;
+                            }
+                        }
+                    }
+                    if include_remote {
+                        if let Some(rems) = c.get("remotes").and_then(Value::as_array) {
+                            for rem in rems {
+                                let rn = rem.get("remote").and_then(Value::as_str).unwrap_or("");
+                                if rn.is_empty() {
+                                    continue;
+                                }
+                                match cleanup::git_run(&root, &["push", rn, "--delete", name]) {
+                                    Ok(_) => {
+                                        ok_count += 1;
+                                        items.push(json!({"name": format!("{rn}/{name}"), "scope": "remote", "status": "done", "message": "已删除远端分支"}));
+                                    }
+                                    Err(e) => {
+                                        fail_count += 1;
+                                        items.push(json!({"name": format!("{rn}/{name}"), "scope": "remote", "status": "failed", "message": e}));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                let ts = cleanup::now_ms();
+                let task_id = format!("cleanup-{ts}");
+                let status = if fail_count == 0 {
+                    "done"
+                } else if ok_count == 0 {
+                    "failed"
+                } else {
+                    "partial"
+                };
+                let task = json!({
+                    "id": task_id,
+                    "title": "分支清理",
+                    "repo": root,
+                    "status": status,
+                    "startedAt": ts,
+                    "endedAt": cleanup::now_ms(),
+                    "ended": true,
+                    "succeeded": ok_count,
+                    "failed": fail_count,
+                    "total": ok_count + fail_count,
+                    "items": items,
+                });
+                self.tasks.insert(task_id.clone(), task);
+                self.push_history(
+                    &repo.path,
+                    format!("分支清理完成：成功 {ok_count} 项，失败 {fail_count} 项"),
+                );
+                let _ = self.save();
+                Ok(json!(task_id))
+            }
+            "cleanup-log" => {
+                let id = arg(args, 0)?;
+                self.tasks
+                    .get(id)
+                    .cloned()
+                    .ok_or_else(|| "找不到该清理任务记录。".into())
+            }
+            "cleanup-report-copy" => {
+                let id = arg(args, 0)?;
+                let task = self
+                    .tasks
+                    .get(id)
+                    .ok_or_else(|| "找不到该清理任务记录。".to_string())?;
+                cleanup::copy_text_to_clipboard(&cleanup::format_task_report(task))?;
+                Ok(json!(true))
+            }
+            "cleanup-plan-v2" => {
+                let projects_arg = args
+                    .get(0)
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let scope = args.get(2).and_then(Value::as_str).unwrap_or("local");
+                let mut projects = Vec::new();
+                let mut candidates = Vec::new();
+                for p in projects_arg {
+                    let Some(f) = p.as_str() else { continue };
+                    match self.root(f).and_then(|root| {
+                        let base_hint = self
+                            .settings
+                            .repos
+                            .iter()
+                            .find(|r| same_path(&r.path, &root))
+                            .map(|r| r.branch.clone())
+                            .unwrap_or_default();
+                        let scan = cleanup::build_cleanup_scan(&root, &base_hint)?;
+                        Ok((root, scan))
+                    }) {
+                        Ok((root, scan)) => {
+                            let base = scan.get("base").and_then(Value::as_str).unwrap_or("");
+                            let base_oid = scan.get("baseOid").and_then(Value::as_str).unwrap_or("");
+                            projects.push(json!({
+                                "path": root,
+                                "status": "known",
+                                "defaultBranch": base,
+                                "baseOid": base_oid,
+                                "remoteChecks": scan.get("remotes").cloned().unwrap_or(json!([])),
+                                "pullRequests": { "status": "not_requested", "items": [], "checks": [] },
+                                "worktrees": [],
+                            }));
+                            if let Some(cands) = scan.get("candidates").and_then(Value::as_array) {
+                                for c in cands {
+                                    let name = c.get("name").and_then(Value::as_str).unwrap_or("");
+                                    let oid = c.get("oid").and_then(Value::as_str).unwrap_or("");
+                                    let mut steps = Vec::new();
+                                    if scope != "remote" {
+                                        steps.push(json!({ "kind": "local" }));
+                                    }
+                                    if scope != "local" {
+                                        if let Some(rems) = c.get("remotes").and_then(Value::as_array) {
+                                            for rem in rems {
+                                                if let Some(rn) = rem.get("remote").and_then(Value::as_str) {
+                                                    steps.push(json!({ "kind": "remote", "remote": rn }));
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if steps.is_empty() {
+                                        continue;
+                                    }
+                                    let blockers: Vec<&str> = if c
+                                        .pointer("/local/deletion/status")
+                                        .and_then(Value::as_str)
+                                        == Some("blocked")
+                                    {
+                                        vec!["存在关联工作树，默认保留"]
+                                    } else {
+                                        vec![]
+                                    };
+                                    candidates.push(json!({
+                                        "id": format!("{root}::branch:{name}"),
+                                        "project": root,
+                                        "name": name,
+                                        "referenceOid": oid,
+                                        "baseOid": base_oid,
+                                        "recommendation": format!("已合入 {base}"),
+                                        "steps": steps,
+                                        "blockers": blockers,
+                                        "risk": [],
+                                        "local": c.get("local").cloned().unwrap_or(Value::Null),
+                                    }));
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            projects.push(json!({
+                                "path": f,
+                                "status": "unknown",
+                                "error": e,
+                                "worktrees": [],
+                            }));
+                        }
+                    }
+                }
+                Ok(json!({
+                    "discovery": { "truncated": false, "errors": [], "skipped": [] },
+                    "warnings": [],
+                    "independentClones": [],
+                    "projects": projects,
+                    "candidates": candidates,
+                }))
+            }
+            "cleanup-execute-v2" => {
+                let plan = args.get(0).ok_or("清理计划缺失")?;
+                let opts = args.get(1).unwrap_or(&Value::Null);
+                let selected: Vec<String> = opts
+                    .get("ids")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(String::from)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let remotes_allowed: Vec<String> = opts
+                    .get("remotes")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(String::from)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let candidates = plan
+                    .get("candidates")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let mut items = Vec::new();
+                let mut ok_count = 0usize;
+                let mut fail_count = 0usize;
+                for c in candidates {
+                    let cid = c.get("id").and_then(Value::as_str).unwrap_or("");
+                    if !selected.iter().any(|x| x == cid) {
+                        continue;
+                    }
+                    let root = c.get("project").and_then(Value::as_str).unwrap_or("");
+                    let name = c.get("name").and_then(Value::as_str).unwrap_or("");
+                    let steps = c
+                        .get("steps")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                    let mut local_failed = false;
+                    for step in &steps {
+                        if step.get("kind").and_then(Value::as_str) == Some("local") {
+                            match cleanup::git_run(root, &["branch", "-d", name]) {
+                                Ok(_) => {
+                                    ok_count += 1;
+                                    items.push(json!({"name": format!("{root} · {name}"), "scope": "local", "status": "done", "message": "已删除本地分支"}));
+                                }
+                                Err(e) => {
+                                    fail_count += 1;
+                                    local_failed = true;
+                                    items.push(json!({"name": format!("{root} · {name}"), "scope": "local", "status": "failed", "message": e}));
+                                }
+                            }
+                        }
+                    }
+                    if local_failed {
+                        continue;
+                    }
+                    for step in &steps {
+                        if step.get("kind").and_then(Value::as_str) == Some("remote") {
+                            let rn = step.get("remote").and_then(Value::as_str).unwrap_or("");
+                            if rn.is_empty() || !remotes_allowed.iter().any(|x| x == rn) {
+                                continue;
+                            }
+                            match cleanup::git_run(root, &["push", rn, "--delete", name]) {
+                                Ok(_) => {
+                                    ok_count += 1;
+                                    items.push(json!({"name": format!("{root} · {rn}/{name}"), "scope": "remote", "status": "done", "message": "已删除远端分支"}));
+                                }
+                                Err(e) => {
+                                    fail_count += 1;
+                                    items.push(json!({"name": format!("{root} · {rn}/{name}"), "scope": "remote", "status": "failed", "message": e}));
+                                }
+                            }
+                        }
+                    }
+                }
+                let ts = cleanup::now_ms();
+                let task_id = format!("multi-cleanup-{ts}");
+                let status = if fail_count == 0 {
+                    "done"
+                } else if ok_count == 0 {
+                    "failed"
+                } else {
+                    "partial"
+                };
+                self.tasks.insert(
+                    task_id.clone(),
+                    json!({
+                        "id": task_id,
+                        "title": "跨仓库分支清理",
+                        "repo": "",
+                        "status": status,
+                        "startedAt": ts,
+                        "endedAt": cleanup::now_ms(),
+                        "ended": true,
+                        "succeeded": ok_count,
+                        "failed": fail_count,
+                        "total": ok_count + fail_count,
+                        "items": items,
+                    }),
+                );
+                Ok(json!({ "taskId": task_id }))
             }
             "repo-logos" => {
                 let mut out = Vec::new();
@@ -505,6 +842,213 @@ impl Service {
                 self.save()?;
                 Ok(json!(true))
             }
+            "choose" => {
+                let Some(chosen) = extras::pick_folder_dialog()? else {
+                    return Ok(Value::Null);
+                };
+                let root = self.root(&chosen)?;
+                let branches: Vec<String> = self
+                    .branch_rows(&root, "")?
+                    .get("baseOptions")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(String::from)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let current_branch = self
+                    .git_text(&root, &["branch", "--show-current"])
+                    .unwrap_or_default();
+                let default_branch = if !current_branch.is_empty() {
+                    current_branch
+                } else {
+                    branches
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| "main".to_string())
+                };
+                let repo = if let Some(existing) = self
+                    .settings
+                    .repos
+                    .iter()
+                    .find(|r| same_path(&r.path, &root))
+                    .cloned()
+                {
+                    existing
+                } else {
+                    let r = Repo {
+                        path: root.clone(),
+                        branch: default_branch,
+                        minutes: default_minutes(),
+                        enabled: false,
+                        cleanup_enabled: false,
+                        logo_path: None,
+                    };
+                    self.settings.repos.push(r.clone());
+                    self.save()?;
+                    r
+                };
+                Ok(json!({
+                    "config": { "repos": self.settings.repos },
+                    "repo": repo,
+                    "branches": branches,
+                }))
+            }
+            "choose-repo-logo" => {
+                let f = arg(args, 0)?;
+                let Some(chosen) = extras::pick_logo_dialog()? else {
+                    return Ok(json!(false));
+                };
+                let mut found = false;
+                for repo in &mut self.settings.repos {
+                    if same_path(&repo.path, f) {
+                        repo.logo_path = Some(chosen.clone());
+                        found = true;
+                        break;
+                    }
+                }
+                if !found {
+                    return Err("找不到该仓库。".into());
+                }
+                self.save()?;
+                Ok(json!(true))
+            }
+            "open-branch" => {
+                let f = arg(args, 0)?;
+                let remote_name = arg(args, 1)?;
+                let branch = arg(args, 2)?;
+                let root = self.root(f)?;
+                let raw_url = self.git_text(&root, &["remote", "get-url", remote_name])?;
+                let remote =
+                    extras::parse_remote_url(&raw_url).ok_or("无法解析远程分支地址。")?;
+                extras::open_external_url(&extras::branch_url(&remote, branch))?;
+                Ok(json!(true))
+            }
+            "review-requests" => {
+                let f = arg(args, 0)?;
+                let root = self.root(f)?;
+                let names_raw = self.git_text(&root, &["remote"]).unwrap_or_default();
+                let mut remotes = Vec::new();
+                for name in names_raw.lines().filter(|s| !s.trim().is_empty()) {
+                    if let Ok(url) = self.git_text(&root, &["remote", "get-url", name.trim()]) {
+                        remotes.push((name.trim().to_string(), url));
+                    }
+                }
+                Ok(json!(extras::list_review_requests(&remotes)))
+            }
+            "open-review-request" => {
+                let f = arg(args, 0)?;
+                let remote_name = arg(args, 1)?;
+                let id = args
+                    .get(2)
+                    .and_then(|v| {
+                        v.as_u64()
+                            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+                    })
+                    .ok_or("合并请求编号无效。")?;
+                let root = self.root(f)?;
+                let raw_url = self.git_text(&root, &["remote", "get-url", remote_name])?;
+                let remote =
+                    extras::parse_remote_url(&raw_url).ok_or("无法解析远程地址。")?;
+                extras::open_external_url(&extras::review_request_url(&remote, id))?;
+                Ok(json!(true))
+            }
+            "change-content" => {
+                let f = arg(args, 0)?;
+                let file = arg(args, 1)?;
+                let side = arg(args, 2)?;
+                if side != "staged" && side != "working" {
+                    return Err("无效的查看类型。".into());
+                }
+                let root = self.root(f)?;
+                if let Some(mime) = extras::preview_mime(file) {
+                    let bytes = if side == "staged" {
+                        match self.command(&root, &["show", &format!(":{file}")], true) {
+                            Ok(data) => Some(data),
+                            Err(_) => None,
+                        }
+                    } else {
+                        let full = extras::ensure_inside_repo(&root, file)?;
+                        extras::read_preview_file(&full)?
+                    };
+                    return match bytes {
+                        None => Ok(json!({ "kind": mime, "missing": true })),
+                        Some(data) => Ok(json!({
+                            "kind": mime,
+                            "missing": false,
+                            "dataUrl": format!("data:{mime};base64,{}", encode_base64(&data)),
+                        })),
+                    };
+                }
+                let show_text = |spec: &str| -> Result<String> {
+                    match self.command(&root, &["show", spec], true) {
+                        Ok(data) => extras::decode_text_limit(&data),
+                        Err(_) => Ok(String::new()),
+                    }
+                };
+                if side == "staged" {
+                    let original = show_text(&format!("HEAD:{file}"))?;
+                    let modified = show_text(&format!(":{file}"))?;
+                    Ok(json!({ "kind": "text", "original": original, "modified": modified }))
+                } else {
+                    let original = show_text(&format!(":{file}"))?;
+                    let full = extras::ensure_inside_repo(&root, file)?;
+                    let modified = if full.is_file() {
+                        extras::decode_text_limit(&fs::read(&full).map_err(err)?)?
+                    } else {
+                        String::new()
+                    };
+                    Ok(json!({ "kind": "text", "original": original, "modified": modified }))
+                }
+            }
+            "change-action" => {
+                let f = arg(args, 0)?;
+                let file = arg(args, 1)?;
+                let action = arg(args, 2)?;
+                let root = self.root(f)?;
+                match action {
+                    "unstage" => {
+                        self.command(&root, &["restore", "--staged", "--", file], false)?;
+                        Ok(json!(true))
+                    }
+                    "discard" => {
+                        self.command(&root, &["checkout", "--", file], false)?;
+                        Ok(json!(true))
+                    }
+                    "trash" => {
+                        let full = extras::ensure_inside_repo(&root, file)?;
+                        extras::move_to_recycle_bin(&full)?;
+                        Ok(json!(true))
+                    }
+                    _ => Err("不支持的变更操作。".into()),
+                }
+            }
+            "trash-batch" => {
+                let f = arg(args, 0)?;
+                let files = args
+                    .get(1)
+                    .and_then(Value::as_array)
+                    .ok_or("文件列表无效。")?;
+                let root = self.root(f)?;
+                let mut moved = Vec::new();
+                let mut failed = Vec::new();
+                for item in files {
+                    let Some(rel) = item.as_str() else { continue };
+                    let res = extras::ensure_inside_repo(&root, rel)
+                        .and_then(|full| extras::move_to_recycle_bin(&full));
+                    match res {
+                        Ok(()) => moved.push(rel.to_string()),
+                        Err(message) => failed.push(json!({ "file": rel, "message": message })),
+                    }
+                }
+                if !moved.is_empty() {
+                    self.push_history(&root, format!("已将 {} 个文件移入回收站。", moved.len()));
+                    let _ = self.save();
+                }
+                Ok(json!({ "moved": moved, "failed": failed }))
+            }
             "sync" | "terminal-sync" => {
                 let f = arg(args, 0)?;
                 let repo = self.repo(f)?;
@@ -534,7 +1078,7 @@ impl Service {
                     }
                 }
             }
-            "terminal-start" | "terminal-stop" | "cleanup-execute-v2" | "git.cleanup.execute" => {
+            "terminal-start" | "terminal-stop" | "git.cleanup.execute" => {
                 Ok(json!({"status":"unsupported","message":"该操作需要在确认面板中执行。"}))
             }
             _ => Err(format!("Rust 后台暂未开放方法 {method}")),
@@ -588,7 +1132,7 @@ fn chrono_like_now() -> String {
 fn cli() -> Result<()> {
     let a: Vec<String> = env::args().skip(1).collect();
     if a.iter().any(|x| x == "--version") {
-        println!("2.0.3");
+        println!("2.0.4");
         return Ok(());
     }
     if a.iter().any(|x| x == "--help") {
