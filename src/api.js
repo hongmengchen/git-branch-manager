@@ -15,7 +15,7 @@ export const api = {
   cleanupCopyReport: id => window.desk.invoke('cleanup-report-copy',id),
   tasks: id => window.desk.invoke('cleanup-log', id),
   onProgress: callback => window.desk.on('cleanup-progress', callback),
-  configure: config => window.desk.invoke('configure', config), remove: path => window.desk.invoke('remove', path), toggle: path => window.desk.invoke('toggle', path), sync: path => window.desk.invoke('sync', path),
+  configure: config => window.desk.invoke('configure', config), remove: path => window.desk.invoke('remove', path), toggle: path => window.desk.invoke('toggle', path), sync: (path, manual = false) => manual ? window.desk.invoke('sync', path, { manual: true }) : window.desk.invoke('sync', path),
   changes: path => window.desk.invoke('changes', path), changeContent: (path, file, side) => window.desk.invoke('change-content', path, file, side),
   changeAction: (path, file, action) => window.desk.invoke('change-action', path, file, action),
   trashBatch: (path, files) => window.desk.invoke('trash-batch', path, files),

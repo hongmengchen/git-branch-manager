@@ -1,7 +1,7 @@
 {
   "id": "git-branch-manager",
   "name": "Git Branch Manager",
-  "version": "2.0.5",
+  "version": "2.0.6",
   "protocol": 2,
   "engines": {
     "harnessDesk": "^2.0.0"

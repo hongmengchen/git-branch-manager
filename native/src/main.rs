@@ -6,12 +6,18 @@ use harness_native_plugin::{run, Handler, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
+    collections::HashMap,
     env, fs,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
 const ID: &str = "git-branch-manager";
+const HISTORY_LIMIT: usize = 100;
+/// lastChecked-only changes are flushed to disk at most this often.
+const LAST_CHECKED_FLUSH_MS: u64 = 5 * 60_000;
+/// Upper bound of the failure backoff delay.
+const BACKOFF_CAP_MS: u64 = 60 * 60_000;
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 struct Repo {
@@ -34,15 +40,144 @@ fn default_minutes() -> u32 {
 struct Settings {
     #[serde(default)]
     repos: Vec<Repo>,
-    #[serde(default)]
+    /// Legacy location of the activity log. Only read (for migration), never written:
+    /// the log now lives in `history.json`.
+    #[serde(default, skip_serializing)]
     history: Vec<Value>,
     #[serde(default)]
     updates: Value,
 }
 
+/// Activity log + per-repo "last checked" timestamps, persisted in `history.json`.
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+struct HistoryStore {
+    #[serde(default)]
+    history: Vec<Value>,
+    #[serde(default, rename = "lastChecked")]
+    last_checked: HashMap<String, u64>,
+    /// The log changed: write on the next save.
+    #[serde(skip)]
+    dirty: bool,
+    /// Only a lastChecked timestamp changed: write lazily.
+    #[serde(skip)]
+    soft_dirty: bool,
+    #[serde(skip)]
+    last_flush: u64,
+}
+
+impl HistoryStore {
+    fn add(&mut self, repo: &str, message: &str, now: u64) {
+        self.history.insert(
+            0,
+            json!({"repo": repo, "message": message, "time": now}),
+        );
+        self.history.truncate(HISTORY_LIMIT);
+        self.dirty = true;
+    }
+    /// Record the outcome of a sync check. The repo's `lastChecked` is always refreshed;
+    /// a history entry is added only when the message differs from the repo's latest entry
+    /// (an unchanged "up to date" / "behind N, not merged" / identical failure adds nothing).
+    /// Returns whether an entry was added.
+    fn record_result(&mut self, repo: &str, message: &str, now: u64) -> bool {
+        self.last_checked.insert(repo.to_string(), now);
+        self.soft_dirty = true;
+        let previous = self
+            .history
+            .iter()
+            .find(|e| e.get("repo").and_then(Value::as_str) == Some(repo))
+            .and_then(|e| e.get("message").and_then(Value::as_str));
+        if previous == Some(message) {
+            return false;
+        }
+        self.add(repo, message, now);
+        true
+    }
+    /// Merge entries from the legacy settings.json log without losing or duplicating any.
+    fn merge_legacy(&mut self, legacy: Vec<Value>) {
+        if legacy.is_empty() {
+            return;
+        }
+        for entry in legacy {
+            if !self.history.contains(&entry) {
+                self.history.push(entry);
+            }
+        }
+        self.history
+            .sort_by_key(|e| std::cmp::Reverse(e.get("time").and_then(Value::as_u64).unwrap_or(0)));
+        self.history.truncate(HISTORY_LIMIT);
+        self.dirty = true;
+    }
+    /// Write if needed. `force` ignores the lastChecked throttle.
+    fn flush(&mut self, file: &Path, now: u64, force: bool) -> Result<bool> {
+        let due = self.soft_dirty && (force || now.saturating_sub(self.last_flush) >= LAST_CHECKED_FLUSH_MS);
+        if !self.dirty && !due {
+            return Ok(false);
+        }
+        atomic_write(file, &*self)?;
+        self.dirty = false;
+        self.soft_dirty = false;
+        self.last_flush = now;
+        Ok(true)
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct FailState {
+    count: u32,
+    next_retry: u64,
+}
+
+/// Per-repo consecutive failure tracking (in memory).
+#[derive(Clone, Debug, Default)]
+struct Backoff {
+    repos: HashMap<String, FailState>,
+}
+
+fn path_hash(s: &str) -> u64 {
+    // FNV-1a: stable per-repo jitter so several failing repos never retry in lockstep.
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in s.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+/// Delay after `count` consecutive failures: interval * 2^count, capped at 1 h, then shortened by up to 20%
+/// by a per-repo jitter (so the cap never makes every repo retry at the same instant).
+fn backoff_delay_ms(count: u32, minutes: u32, repo: &str) -> u64 {
+    let base = u64::from(minutes.max(1)) * 60_000;
+    let raw = base
+        .saturating_mul(1u64 << count.min(20))
+        .min(BACKOFF_CAP_MS);
+    raw - path_hash(repo) % (raw / 5 + 1)
+}
+
+impl Backoff {
+    fn failure(&mut self, repo: &str, minutes: u32, now: u64) {
+        let state = self.repos.entry(repo.to_string()).or_default();
+        state.count = state.count.saturating_add(1);
+        state.next_retry = now + backoff_delay_ms(state.count, minutes, repo);
+    }
+    fn success(&mut self, repo: &str) {
+        self.repos.remove(repo);
+    }
+    /// Milliseconds left before a scheduled run may retry, if the repo is backing off.
+    fn remaining(&self, repo: &str, now: u64) -> Option<u64> {
+        self.repos
+            .get(repo)
+            .and_then(|s| s.next_retry.checked_sub(now))
+            .filter(|ms| *ms > 0)
+    }
+}
+
 struct Service {
     dir: PathBuf,
     settings: Settings,
+    store: HistoryStore,
+    backoff: Backoff,
+    /// Serialized settings as last written/read; used to skip identical writes.
+    saved_settings: String,
     scans: std::collections::HashMap<String, Value>,
     tasks: std::collections::HashMap<String, Value>,
 }
@@ -59,6 +194,13 @@ impl Service {
         let mut jobs = serde_json::Map::new();
         for r in &self.settings.repos {
             let mut job = json!({"running": r.enabled, "busy": false});
+            if let Some(t) = self.store.last_checked.get(&r.path) {
+                job["lastChecked"] = json!(t);
+            }
+            if let Some(f) = self.backoff.repos.get(&r.path).filter(|f| f.count > 0) {
+                job["failures"] = json!(f.count);
+                job["nextRetryAt"] = json!(f.next_retry);
+            }
             if let Some(scan) = self.scans.get(&r.path) {
                 job["cleanup"] = scan.clone();
             }
@@ -66,46 +208,81 @@ impl Service {
         }
         json!({
             "repos": self.settings.repos,
-            "history": self.settings.history,
+            "history": self.store.history,
             "jobs": jobs,
         })
     }
     fn push_history(&mut self, repo: &str, message: impl Into<String>) {
-        self.settings.history.insert(
-            0,
-            json!({
-                "repo": repo,
-                "message": message.into(),
-                "time": Self::now_ms(),
-            }),
-        );
-        self.settings.history.truncate(100);
+        self.store.add(repo, &message.into(), Self::now_ms());
     }
     fn new() -> Result<Self> {
         let root = env::var_os("HMCK_V2_ROOT")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
-        let dir = root.join(ID);
+        Self::open(root.join(ID))
+    }
+    /// Load settings.json and history.json from `dir`, migrating a legacy `history` array
+    /// out of settings.json (history.json is written first, so a crash cannot lose entries).
+    fn open(dir: PathBuf) -> Result<Self> {
         fs::create_dir_all(&dir).map_err(err)?;
         let file = dir.join("settings.json");
-        let settings = match fs::read(&file) {
+        let history_file = dir.join("history.json");
+        let mut settings: Settings = match fs::read(&file) {
             Ok(data) => serde_json::from_slice(&data).map_err(err)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let value = Settings::default();
-                atomic_write(&file, &value)?;
-                value
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Settings::default(),
             Err(e) => return Err(err(e)),
         };
-        Ok(Self {
+        let mut store = match fs::read(&history_file) {
+            Ok(data) => match serde_json::from_slice::<HistoryStore>(&data) {
+                Ok(store) => store,
+                Err(_) => {
+                    // Keep the unreadable file for inspection instead of silently overwriting it.
+                    let _ = fs::rename(&history_file, dir.join("history.json.bad"));
+                    HistoryStore::default()
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => HistoryStore::default(),
+            Err(e) => return Err(err(e)),
+        };
+        let legacy = std::mem::take(&mut settings.history);
+        let migrated = !legacy.is_empty();
+        store.merge_legacy(legacy);
+        store.flush(&history_file, Self::now_ms(), true)?;
+        let mut service = Self {
             dir,
             settings,
-            scans: std::collections::HashMap::new(),
-            tasks: std::collections::HashMap::new(),
-        })
+            store,
+            backoff: Backoff::default(),
+            saved_settings: String::new(),
+            scans: HashMap::new(),
+            tasks: HashMap::new(),
+        };
+        if migrated || !file.exists() {
+            // Rewrites settings.json without the legacy history (or creates it).
+            service.save()?;
+        } else {
+            service.saved_settings = service.settings_json()?;
+        }
+        Ok(service)
     }
-    fn save(&self) -> Result<()> {
-        atomic_write(&self.dir.join("settings.json"), &self.settings)
+    fn settings_json(&self) -> Result<String> {
+        serde_json::to_string_pretty(&self.settings).map_err(err)
+    }
+    /// Persist settings.json only when its content changed. Returns whether it was written.
+    fn save_settings(&mut self) -> Result<bool> {
+        let json = self.settings_json()?;
+        if json == self.saved_settings {
+            return Ok(false);
+        }
+        atomic_write_bytes(&self.dir.join("settings.json"), json.as_bytes())?;
+        self.saved_settings = json;
+        Ok(true)
+    }
+    fn save(&mut self) -> Result<()> {
+        self.save_settings()?;
+        self.store
+            .flush(&self.dir.join("history.json"), Self::now_ms(), false)?;
+        Ok(())
     }
     fn repo(&self, folder: &str) -> Result<Repo> {
         self.settings
@@ -1073,8 +1250,25 @@ impl Service {
             }
             "sync" | "terminal-sync" => {
                 let f = arg(args, 0)?;
+                // Scheduled runs (no `manual` flag) honour the failure backoff; user-triggered ones do not.
+                let manual = method == "terminal-sync"
+                    || args
+                        .get(1)
+                        .and_then(|o| o.get("manual"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
                 let repo = self.repo(f)?;
-                let root = self.root(&repo.path)?;
+                if !manual {
+                    if let Some(wait) = self.backoff.remaining(&repo.path, Self::now_ms()) {
+                        let minutes = wait.div_ceil(60_000);
+                        return Ok(json!({
+                            "message": format!("上次同步失败，退避中（约 {minutes} 分钟后自动重试）"),
+                            "skipped": true,
+                            "time": chrono_like_now(),
+                            "state": self.state_payload(),
+                        }));
+                    }
+                }
                 let lock_path = self.dir.join("sync.lock");
                 let lock_file = fs::OpenOptions::new()
                     .create(true)
@@ -1085,16 +1279,22 @@ impl Service {
                 lock_file
                     .try_lock_exclusive()
                     .map_err(|_| "已有另一个 Git 同步任务正在运行，请稍候。".to_string())?;
-                let result = self.run_branch_sync(&root, &repo.branch);
+                let result = self
+                    .root(&repo.path)
+                    .and_then(|root| self.run_branch_sync(&root, &repo.branch));
                 let _ = lock_file.unlock();
+                let now = Self::now_ms();
                 match result {
                     Ok(msg) => {
-                        self.push_history(&repo.path, msg.clone());
+                        self.backoff.success(&repo.path);
+                        self.store.record_result(&repo.path, &msg, now);
                         self.save()?;
                         Ok(json!({"message": msg, "time": chrono_like_now(), "state": self.state_payload()}))
                     }
                     Err(e) => {
-                        self.push_history(&repo.path, format!("同步失败：{e}"));
+                        self.backoff.failure(&repo.path, repo.minutes, now);
+                        self.store
+                            .record_result(&repo.path, &format!("同步失败：{e}"), now);
                         let _ = self.save();
                         Err(e)
                     }
@@ -1137,9 +1337,16 @@ fn same_path(a: &str, b: &str) -> bool {
     }
 }
 fn atomic_write<T: Serialize>(file: &Path, value: &T) -> Result<()> {
+    atomic_write_bytes(file, &serde_json::to_vec_pretty(value).map_err(err)?)
+}
+/// Write via a temp file in the same directory and rename over the target.
+fn atomic_write_bytes(file: &Path, data: &[u8]) -> Result<()> {
     let temp = file.with_extension("json.tmp");
-    fs::write(&temp, serde_json::to_vec_pretty(value).map_err(err)?).map_err(err)?;
-    fs::rename(temp, file).map_err(err)
+    fs::write(&temp, data).map_err(err)?;
+    fs::rename(&temp, file).map_err(|e| {
+        let _ = fs::remove_file(&temp);
+        e.to_string()
+    })
 }
 fn chrono_like_now() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -1154,7 +1361,7 @@ fn chrono_like_now() -> String {
 fn cli() -> Result<()> {
     let a: Vec<String> = env::args().skip(1).collect();
     if a.iter().any(|x| x == "--version") {
-        println!("2.0.5");
+        println!("2.0.6");
         return Ok(());
     }
     if a.iter().any(|x| x == "--help") {
@@ -1168,9 +1375,10 @@ fn cli() -> Result<()> {
         "inspect" => s.inspect(a.get(1).map(String::as_str).unwrap_or(".")),
         "sync" => s.handle(
             "sync",
-            &[Value::String(
-                a.get(1).map(String::as_str).unwrap_or(".").into(),
-            )],
+            &[
+                Value::String(a.get(1).map(String::as_str).unwrap_or(".").into()),
+                json!({"manual": true}),
+            ],
         ),
         _ => Ok(json!({"repos":s.settings.repos})),
     }?;
@@ -1190,19 +1398,45 @@ impl Service {
         Ok(String::from_utf8_lossy(&out).trim().to_string())
     }
     fn run_branch_sync(&self, root: &str, branch: &str) -> Result<String> {
-        let before = self
-            .git_text(root, &["rev-parse", "--short", "HEAD"])
-            .unwrap_or_default();
         let current = self
             .git_text(root, &["branch", "--show-current"])
             .unwrap_or_default();
+        let on_target = current == branch;
         self.command(root, ["fetch", "--prune", "origin"].as_slice(), false)?;
         let remote_ref = format!("origin/{branch}");
-        let Ok(counts_raw) =
-            self.git_text(root, &["rev-list", "--left-right", "--count", &format!("HEAD...{remote_ref}")])
-        else {
+        if self
+            .git_text(root, &["rev-parse", "--verify", "--quiet", &remote_ref])
+            .is_err()
+        {
             return Ok(format!("已拉取远端（未找到 {remote_ref}）"));
+        }
+        let cur_label = if current.is_empty() {
+            "分离 HEAD"
+        } else {
+            current.as_str()
         };
+        // The branch being compared: HEAD when it is checked out, otherwise the local target branch.
+        let local_ref = if on_target {
+            "HEAD".to_string()
+        } else {
+            let local = format!("refs/heads/{branch}");
+            if self
+                .git_text(root, &["rev-parse", "--verify", "--quiet", &local])
+                .is_err()
+            {
+                return Ok(format!(
+                    "已拉取远端（本地没有 {branch} 分支，当前分支为 {cur_label}）"
+                ));
+            }
+            local
+        };
+        let short = self
+            .git_text(root, &["rev-parse", "--short", &local_ref])
+            .unwrap_or_default();
+        let counts_raw = self.git_text(
+            root,
+            &["rev-list", "--left-right", "--count", &format!("{local_ref}...{remote_ref}")],
+        )?;
         let parts: Vec<usize> = counts_raw
             .split_whitespace()
             .filter_map(|s| s.parse().ok())
@@ -1211,37 +1445,104 @@ impl Service {
             parts.first().copied().unwrap_or(0),
             parts.get(1).copied().unwrap_or(0),
         );
-        if ahead == 0 && behind == 0 {
-            return Ok(format!("已是最新（{branch} @ {before}）"));
-        }
-        if behind == 0 && ahead > 0 {
-            return Ok(format!("本地领先 {ahead} 个提交（{branch} @ {before}，未推送）"));
-        }
-        if current != branch {
-            return Ok(format!(
-                "已拉取，{branch} 落后 {behind} 个提交（当前分支为 {current}，未自动合并）"
-            ));
-        }
-        if ahead > 0 {
-            return Ok(format!(
+        let dirty = on_target
+            && behind > 0
+            && ahead == 0
+            && !self
+                .git_text(root, &["status", "--porcelain"])
+                .unwrap_or_default()
+                .is_empty();
+        let elsewhere = !on_target
+            && behind > 0
+            && ahead == 0
+            && self.branch_checked_out(root, branch);
+        match plan_sync(on_target, ahead, behind, dirty, elsewhere) {
+            SyncPlan::UpToDate => Ok(format!("已是最新（{branch} @ {short}）")),
+            SyncPlan::LocalAhead => Ok(format!("本地领先 {ahead} 个提交（{branch} @ {short}，未推送）")),
+            SyncPlan::Diverged if on_target => Ok(format!(
                 "与远程分叉（领先 {ahead} / 落后 {behind}，未自动合并）"
-            ));
-        }
-        let dirty = self
-            .git_text(root, &["status", "--porcelain"])
-            .unwrap_or_default();
-        if !dirty.is_empty() {
-            return Ok(format!(
+            )),
+            SyncPlan::Diverged => Ok(format!(
+                "已拉取，{branch} 与远程分叉（领先 {ahead} / 落后 {behind}，当前分支为 {cur_label}，未自动合并）"
+            )),
+            SyncPlan::Dirty => Ok(format!(
                 "已拉取，落后 {behind} 个提交（工作区有未提交变更，未自动合并）"
-            ));
+            )),
+            SyncPlan::CheckedOutElsewhere => Ok(format!(
+                "已拉取，{branch} 落后 {behind} 个提交（当前分支为 {cur_label}，该分支已在另一个工作树检出，未自动合并）"
+            )),
+            SyncPlan::MergeCurrent => {
+                self.command(root, ["merge", "--ff-only", &remote_ref].as_slice(), false)?;
+                let after = self
+                    .git_text(root, &["rev-parse", "--short", "HEAD"])
+                    .unwrap_or_default();
+                Ok(format!(
+                    "已同步 {branch}（{short} → {after}，快进 {behind} 个提交）"
+                ))
+            }
+            SyncPlan::FastForwardRef => {
+                // No `+` and no --force: git refuses anything that is not a fast-forward,
+                // and the working tree / current branch are never touched.
+                let spec = format!("refs/heads/{branch}:refs/heads/{branch}");
+                match self.command(root, ["fetch", "origin", &spec].as_slice(), false) {
+                    Ok(_) => Ok(format!(
+                        "已快进本地 {branch}（未切换分支，{behind} 个提交）"
+                    )),
+                    Err(e) => {
+                        let reason = e.lines().next().unwrap_or("").trim().to_string();
+                        Ok(format!(
+                            "已拉取，{branch} 落后 {behind} 个提交（当前分支为 {cur_label}，无法快进：{reason}，未自动合并）"
+                        ))
+                    }
+                }
+            }
         }
-        self.command(root, ["merge", "--ff-only", &remote_ref].as_slice(), false)?;
-        let after = self
-            .git_text(root, &["rev-parse", "--short", "HEAD"])
+    }
+    /// Whether `branch` is checked out in any worktree.
+    fn branch_checked_out(&self, root: &str, branch: &str) -> bool {
+        let raw = self
+            .git_text(root, &["worktree", "list", "--porcelain"])
             .unwrap_or_default();
-        Ok(format!(
-            "已同步 {branch}（{before} → {after}，快进 {behind} 个提交）"
-        ))
+        let wanted = format!("branch refs/heads/{branch}");
+        raw.lines().any(|l| l.trim_end() == wanted)
+    }
+}
+
+/// What a sync check should do, derived from how the compared branch relates to `origin/<branch>`.
+#[derive(Debug, PartialEq, Eq)]
+enum SyncPlan {
+    UpToDate,
+    LocalAhead,
+    Diverged,
+    Dirty,
+    CheckedOutElsewhere,
+    /// Target branch is checked out: `merge --ff-only`.
+    MergeCurrent,
+    /// Target branch is not checked out: `fetch origin b:b` (fast-forward only).
+    FastForwardRef,
+}
+
+fn plan_sync(on_target: bool, ahead: usize, behind: usize, dirty: bool, elsewhere: bool) -> SyncPlan {
+    if behind == 0 {
+        return if ahead == 0 {
+            SyncPlan::UpToDate
+        } else {
+            SyncPlan::LocalAhead
+        };
+    }
+    if ahead > 0 {
+        return SyncPlan::Diverged;
+    }
+    if on_target {
+        if dirty {
+            SyncPlan::Dirty
+        } else {
+            SyncPlan::MergeCurrent
+        }
+    } else if elsewhere {
+        SyncPlan::CheckedOutElsewhere
+    } else {
+        SyncPlan::FastForwardRef
     }
 }
 
@@ -1295,5 +1596,289 @@ fn main() {
     if let Err(e) = result {
         eprintln!("{e}");
         std::process::exit(1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let dir = env::temp_dir().join(format!("gbm-test-{}-{tag}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=tester", "-c", "user.email=tester@example.com"])
+            .args(["-c", "commit.gpgsign=false", "-c", "protocol.file.allow=always"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+    fn commit(dir: &Path, name: &str) {
+        fs::write(dir.join(name), name).unwrap();
+        git(dir, &["add", "."]);
+        git(dir, &["commit", "-m", name]);
+    }
+    fn service(tag: &str) -> Service {
+        Service::open(temp_dir(tag).join("cfg")).unwrap()
+    }
+    /// origin (bare) + `work` clone + `other` clone, all on `main` with one commit.
+    fn fixture(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let base = temp_dir(tag);
+        let origin = base.join("origin.git");
+        fs::create_dir_all(&origin).unwrap();
+        git(&origin, &["init", "--bare", "-b", "main"]);
+        let work = base.join("work");
+        let other = base.join("other");
+        for p in [&work, &other] {
+            fs::create_dir_all(p).unwrap();
+            git(p, &["init", "-b", "main"]);
+            git(p, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        }
+        commit(&work, "a.txt");
+        git(&work, &["push", "-u", "origin", "main"]);
+        git(&other, &["pull", "origin", "main"]);
+        (origin, work, other)
+    }
+    fn push_from_other(other: &Path, name: &str) {
+        commit(other, name);
+        git(other, &["push", "origin", "main"]);
+    }
+
+    #[test]
+    fn dedupe_identical_result_only_refreshes_last_checked() {
+        let mut s = HistoryStore::default();
+        assert!(s.record_result("r", "已是最新（main @ abc）", 10));
+        assert!(!s.record_result("r", "已是最新（main @ abc）", 20));
+        assert_eq!(s.history.len(), 1);
+        assert_eq!(s.last_checked["r"], 20);
+        // different commit / different behind count / failure all count as changes
+        assert!(s.record_result("r", "已是最新（main @ def）", 30));
+        assert!(s.record_result("r", "已拉取，main 落后 3 个提交（当前分支为 x，未自动合并）", 40));
+        assert!(!s.record_result("r", "已拉取，main 落后 3 个提交（当前分支为 x，未自动合并）", 50));
+        assert!(s.record_result("r", "已拉取，main 落后 4 个提交（当前分支为 x，未自动合并）", 60));
+        assert!(s.record_result("r", "同步失败：boom", 70));
+        assert!(!s.record_result("r", "同步失败：boom", 80));
+        assert!(s.record_result("r", "同步失败：other", 90));
+        assert_eq!(s.history.len(), 6);
+    }
+
+    #[test]
+    fn dedupe_is_per_repo() {
+        let mut s = HistoryStore::default();
+        assert!(s.record_result("a", "已是最新（main @ abc）", 1));
+        assert!(s.record_result("b", "已是最新（main @ abc）", 2));
+        assert!(!s.record_result("a", "已是最新（main @ abc）", 3));
+        assert_eq!(s.history.len(), 2);
+    }
+
+    #[test]
+    fn history_is_capped() {
+        let mut s = HistoryStore::default();
+        for i in 0..(HISTORY_LIMIT + 20) {
+            s.record_result("r", &format!("m{i}"), i as u64);
+        }
+        assert_eq!(s.history.len(), HISTORY_LIMIT);
+    }
+
+    #[test]
+    fn backoff_grows_caps_and_resets() {
+        let mut prev = 0;
+        for n in 1..=4 {
+            let d = backoff_delay_ms(n, 1, "repo-a");
+            assert!(d > prev, "delay must grow: {d} <= {prev}");
+            prev = d;
+        }
+        for n in [10, 30, 200] {
+            assert!(backoff_delay_ms(n, 15, "repo-a") <= BACKOFF_CAP_MS);
+            assert!(backoff_delay_ms(n, 1440, "repo-a") <= BACKOFF_CAP_MS);
+        }
+        let mut b = Backoff::default();
+        assert!(b.remaining("r", 0).is_none());
+        b.failure("r", 1, 1_000);
+        assert!(b.remaining("r", 1_000).is_some());
+        let wait = b.remaining("r", 1_000).unwrap();
+        assert!(b.remaining("r", 1_000 + wait).is_none());
+        b.failure("r", 1, 1_000);
+        assert!(b.remaining("r", 1_000).unwrap() > wait);
+        b.success("r");
+        assert!(b.remaining("r", 1_000).is_none());
+    }
+
+    #[test]
+    fn backoff_spreads_repos_at_the_cap() {
+        let delays: std::collections::HashSet<u64> = (0..8)
+            .map(|i| backoff_delay_ms(30, 15, &format!("repo-{i}")))
+            .collect();
+        assert!(delays.len() > 1, "repos at the cap must not retry in lockstep");
+    }
+
+    #[test]
+    fn plan_covers_every_relation() {
+        assert_eq!(plan_sync(true, 0, 0, false, false), SyncPlan::UpToDate);
+        assert_eq!(plan_sync(false, 0, 0, false, false), SyncPlan::UpToDate);
+        assert_eq!(plan_sync(true, 2, 0, false, false), SyncPlan::LocalAhead);
+        assert_eq!(plan_sync(false, 1, 3, false, false), SyncPlan::Diverged);
+        assert_eq!(plan_sync(true, 0, 3, true, false), SyncPlan::Dirty);
+        assert_eq!(plan_sync(true, 0, 3, false, false), SyncPlan::MergeCurrent);
+        assert_eq!(plan_sync(false, 0, 3, false, false), SyncPlan::FastForwardRef);
+        assert_eq!(plan_sync(false, 0, 3, false, true), SyncPlan::CheckedOutElsewhere);
+    }
+
+    #[test]
+    fn fast_forwards_target_branch_without_switching() {
+        let (_o, work, other) = fixture("ff");
+        git(&work, &["checkout", "-b", "feat/x"]);
+        commit(&work, "feat.txt");
+        push_from_other(&other, "b.txt");
+        push_from_other(&other, "c.txt");
+        let s = service("ff-svc");
+        let root = work.to_str().unwrap();
+        let msg = s.run_branch_sync(root, "main").unwrap();
+        assert_eq!(msg, "已快进本地 main（未切换分支，2 个提交）");
+        assert_eq!(git(&work, &["branch", "--show-current"]), "feat/x");
+        assert_eq!(
+            git(&work, &["rev-parse", "main"]),
+            git(&work, &["rev-parse", "origin/main"])
+        );
+        assert!(!work.join("b.txt").exists(), "working tree must be untouched");
+        let again = s.run_branch_sync(root, "main").unwrap();
+        assert!(again.starts_with("已是最新（main @ "), "{again}");
+        assert_eq!(again, s.run_branch_sync(root, "main").unwrap());
+    }
+
+    #[test]
+    fn does_not_force_diverged_or_worktree_checked_out_branch() {
+        let (_o, work, other) = fixture("nff");
+        git(&work, &["checkout", "-b", "feat/x"]);
+        // diverged: local main has its own commit, origin has another
+        git(&work, &["checkout", "main"]);
+        commit(&work, "local.txt");
+        git(&work, &["checkout", "feat/x"]);
+        push_from_other(&other, "remote.txt");
+        let s = service("nff-svc");
+        let root = work.to_str().unwrap();
+        let before = git(&work, &["rev-parse", "main"]);
+        let msg = s.run_branch_sync(root, "main").unwrap();
+        assert!(msg.contains("分叉") && msg.contains("未自动合并"), "{msg}");
+        assert_eq!(git(&work, &["rev-parse", "main"]), before);
+
+        // checked out in another worktree: behind only
+        let (_o2, work2, other2) = fixture("wt");
+        git(&work2, &["checkout", "-b", "feat/y"]);
+        let wt = work2.parent().unwrap().join("wt-main");
+        git(&work2, &["worktree", "add", wt.to_str().unwrap(), "main"]);
+        push_from_other(&other2, "n.txt");
+        let before = git(&work2, &["rev-parse", "main"]);
+        let msg = s.run_branch_sync(work2.to_str().unwrap(), "main").unwrap();
+        assert!(msg.contains("另一个工作树") && msg.contains("未自动合并"), "{msg}");
+        assert_eq!(git(&work2, &["rev-parse", "main"]), before);
+    }
+
+    #[test]
+    fn current_target_branch_still_fast_forwards_in_place() {
+        let (_o, work, other) = fixture("cur");
+        push_from_other(&other, "b.txt");
+        let s = service("cur-svc");
+        let msg = s.run_branch_sync(work.to_str().unwrap(), "main").unwrap();
+        assert!(msg.starts_with("已同步 main（") && msg.contains("快进 1 个提交"), "{msg}");
+        assert!(work.join("b.txt").exists());
+    }
+
+    #[test]
+    fn settings_written_only_when_changed_and_history_migrates() {
+        let dir = temp_dir("mig").join("cfg");
+        fs::create_dir_all(&dir).unwrap();
+        let legacy = json!({
+            "repos": [{"path": "/tmp/x", "branch": "main", "minutes": 15, "enabled": true}],
+            "history": [
+                {"repo": "/tmp/x", "message": "m2", "time": 2},
+                {"repo": "/tmp/x", "message": "m1", "time": 1}
+            ],
+            "updates": null
+        });
+        fs::write(dir.join("settings.json"), serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let mut s = Service::open(dir.clone()).unwrap();
+        assert_eq!(s.store.history.len(), 2);
+        let settings_text = fs::read_to_string(dir.join("settings.json")).unwrap();
+        assert!(!settings_text.contains("history"), "history left in settings.json");
+        let hist: Value = serde_json::from_slice(&fs::read(dir.join("history.json")).unwrap()).unwrap();
+        assert_eq!(hist["history"].as_array().unwrap().len(), 2);
+        assert_eq!(hist["history"][0]["message"], "m2");
+        assert!(!dir.join("settings.json.tmp").exists() && !dir.join("history.json.tmp").exists());
+        // unchanged settings are not rewritten
+        assert!(!s.save_settings().unwrap());
+        s.settings.repos[0].minutes = 30;
+        assert!(s.save_settings().unwrap());
+        assert!(!s.save_settings().unwrap());
+        // reload: nothing lost, and migrating again is a no-op
+        let s2 = Service::open(dir.clone()).unwrap();
+        assert_eq!(s2.store.history.len(), 2);
+        assert_eq!(s2.settings.repos[0].minutes, 30);
+    }
+
+    #[test]
+    fn last_checked_flush_is_throttled_but_history_is_immediate() {
+        let dir = temp_dir("flush");
+        let file = dir.join("history.json");
+        let mut s = HistoryStore::default();
+        s.record_result("r", "m", 1_000);
+        assert!(s.flush(&file, 1_000, false).unwrap(), "new entry written immediately");
+        s.record_result("r", "m", 2_000);
+        assert!(!s.flush(&file, 2_000, false).unwrap(), "lastChecked alone is throttled");
+        assert!(s.flush(&file, 1_000 + LAST_CHECKED_FLUSH_MS, false).unwrap());
+        let on_disk: HistoryStore = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(on_disk.last_checked["r"], 2_000);
+    }
+
+    #[test]
+    fn sync_handler_dedupes_backs_off_and_resets() {
+        let (_o, work, _other) = fixture("handler");
+        let mut s = service("handler-svc");
+        let path = work.to_str().unwrap().to_string();
+        s.settings.repos.push(Repo {
+            path: path.clone(),
+            branch: "main".into(),
+            minutes: 1,
+            ..Default::default()
+        });
+        for _ in 0..3 {
+            s.handle("sync", &[json!(path)]).unwrap();
+        }
+        let hist: Vec<&Value> = s.store.history.iter().filter(|e| e["repo"] == path.as_str()).collect();
+        assert_eq!(hist.len(), 1, "identical results must not repeat");
+        let state = s.state_payload();
+        assert!(state["jobs"][&path]["lastChecked"].as_u64().is_some());
+
+        // break origin: failure is logged once, then scheduled runs are skipped
+        git(&work, &["remote", "set-url", "origin", work.join("missing").to_str().unwrap()]);
+        assert!(s.handle("sync", &[json!(path), json!({"manual": true})]).is_err());
+        let after_first = s.store.history.len();
+        assert!(s.handle("sync", &[json!(path)]).unwrap()["skipped"] == json!(true));
+        assert_eq!(s.store.history.len(), after_first);
+        assert!(s.handle("sync", &[json!(path), json!({"manual": true})]).is_err());
+        assert_eq!(s.store.history.len(), after_first, "same failure is not logged twice");
+        assert_eq!(s.state_payload()["jobs"][&path]["failures"], json!(2));
+
+        // recover: success resets the backoff
+        git(&work, &["remote", "set-url", "origin", work.parent().unwrap().join("origin.git").to_str().unwrap()]);
+        s.handle("sync", &[json!(path), json!({"manual": true})]).unwrap();
+        assert!(s.backoff.remaining(&path, Service::now_ms()).is_none());
+        assert!(s.state_payload()["jobs"][&path].get("failures").is_none());
     }
 }
