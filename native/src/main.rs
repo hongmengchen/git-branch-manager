@@ -24,6 +24,8 @@ struct Repo {
     path: String,
     #[serde(default)]
     branch: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    upstream: String,
     #[serde(default = "default_minutes")]
     minutes: u32,
     #[serde(default)]
@@ -326,15 +328,47 @@ impl Service {
             &["rev-parse", "--path-format=absolute", "--show-toplevel"],
         )
     }
+    fn remote_branches(&self, root: &str) -> Result<(Vec<String>, Vec<String>)> {
+        let remotes = lines(&self.text(root, &["remote"])?);
+        let refs = self.text(
+            root,
+            &[
+                "for-each-ref",
+                "--format=%(refname:lstrip=2)%00%(symref)",
+                "refs/remotes/",
+            ],
+        )?;
+        let branches = refs
+            .lines()
+            .filter_map(|row| {
+                let (name, symbolic) = row.split_once('\0')?;
+                (symbolic.is_empty() && split_upstream(&remotes, name).is_some())
+                    .then(|| name.to_string())
+            })
+            .collect();
+        Ok((remotes, branches))
+    }
     fn inspect(&self, folder: &str) -> Result<Value> {
         let root = self.root(folder)?;
         let branches = lines(&self.text(
             &root,
-            &["for-each-ref", "--format=%(refname:short)", "refs/heads/"],
+            &[
+                "for-each-ref",
+                "--format=%(refname:lstrip=2)",
+                "refs/heads/",
+            ],
         )?);
         if branches.is_empty() {
             return Err("仓库没有可用的本地分支。".into());
         };
+        let current = self.text(&root, &["branch", "--show-current"])?;
+        let (remotes, remote_branches) = self.remote_branches(&root)?;
+        let upstreams: HashMap<_, _> = branches
+            .iter()
+            .filter_map(|branch| {
+                default_upstream(&remotes, &remote_branches, branch).map(|source| (branch, source))
+            })
+            .collect();
         let default = self
             .text(
                 &root,
@@ -345,10 +379,11 @@ impl Service {
                     "refs/remotes/origin/HEAD",
                 ],
             )
-            .unwrap_or_default()
-            .trim_start_matches("origin/")
-            .to_string();
-        Ok(json!({"root":root,"branches":branches,"defaultBranch":default}))
+            .unwrap_or_default();
+        Ok(
+            json!({"root":root,"branches":branches,"defaultBranch":default.trim_start_matches("origin/"),
+            "currentBranch":current,"remoteBranches":remote_branches,"syncUpstreams":upstreams}),
+        )
     }
     fn branch_rows(&self, folder: &str, base: &str) -> Result<Value> {
         let root = self.root(folder)?;
@@ -518,23 +553,62 @@ impl Service {
                     .get("path")
                     .and_then(Value::as_str)
                     .ok_or("仓库路径缺失")?;
-                let mut found = false;
-                for r in &mut self.settings.repos {
-                    if same_path(&r.path, folder) {
-                        if let Some(b) = v.get("branch").and_then(Value::as_str) {
-                            r.branch = b.into()
-                        }
-                        if let Some(m) = v.get("minutes").and_then(Value::as_u64) {
-                            r.minutes = m as u32
-                        }
-                        found = true
+                let previous = self.repo(folder)?;
+                let mut repo = previous.clone();
+                let info = self.inspect(&repo.path)?;
+                if let Some(branch) = v.get("branch") {
+                    let branch = branch
+                        .as_str()
+                        .filter(|name| {
+                            info["branches"]
+                                .as_array()
+                                .is_some_and(|rows| rows.iter().any(|row| row == *name))
+                        })
+                        .ok_or("请选择有效的本地分支。")?;
+                    if repo.branch != branch {
+                        repo.branch = branch.into();
+                        repo.upstream.clear();
                     }
                 }
-                if !found {
-                    return Err("找不到该仓库。".into());
+                if let Some(upstream) = v.get("upstream") {
+                    let upstream = upstream
+                        .as_str()
+                        .filter(|name| {
+                            name.is_empty()
+                                || *name == previous.upstream
+                                || info["remoteBranches"]
+                                    .as_array()
+                                    .is_some_and(|rows| rows.iter().any(|row| row == *name))
+                        })
+                        .ok_or("请选择有效的远程分支。")?;
+                    repo.upstream = upstream.into();
                 }
-                self.save()?;
-                Ok(json!(true))
+                if let Some(minutes) = v.get("minutes") {
+                    repo.minutes = minutes
+                        .as_u64()
+                        .filter(|m| (1..=1440).contains(m))
+                        .ok_or("检查间隔须为 1–1440 分钟。")?
+                        as u32;
+                }
+                if previous.enabled
+                    && (previous.branch != repo.branch
+                        || previous.upstream != repo.upstream
+                        || previous.minutes != repo.minutes)
+                {
+                    return Err("请先停止此仓库的同步。".into());
+                }
+                let index = self
+                    .settings
+                    .repos
+                    .iter()
+                    .position(|r| same_path(&r.path, folder))
+                    .unwrap();
+                self.settings.repos[index] = repo.clone();
+                if let Err(error) = self.save_settings() {
+                    self.settings.repos[index] = previous;
+                    return Err(error);
+                }
+                Ok(json!(repo))
             }
             "toggle" | "cleanup-toggle" => {
                 let f = arg(args, 0)?;
@@ -597,6 +671,7 @@ impl Service {
                             .unwrap_or("main")
                             .into(),
                         minutes: row.get("minutes").and_then(Value::as_u64).unwrap_or(15) as u32,
+                        upstream: String::new(),
                         enabled: false,
                         cleanup_enabled: false,
                         logo_path: row
@@ -1042,58 +1117,47 @@ impl Service {
                 Ok(json!(true))
             }
             "choose" => {
-                let Some(chosen) = extras::pick_folder_dialog()? else {
-                    return Ok(Value::Null);
-                };
-                let root = self.root(&chosen)?;
-                let branches: Vec<String> = self
-                    .branch_rows(&root, "")?
-                    .get("baseOptions")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(Value::as_str)
-                            .map(String::from)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let current_branch = self
-                    .git_text(&root, &["branch", "--show-current"])
-                    .unwrap_or_default();
-                let default_branch = if !current_branch.is_empty() {
-                    current_branch
+                let chosen = if let Some(folder) = args.first().and_then(Value::as_str) {
+                    folder.to_string()
                 } else {
-                    branches
-                        .first()
-                        .cloned()
-                        .unwrap_or_else(|| "main".to_string())
+                    let Some(folder) = extras::pick_folder_dialog()? else {
+                        return Ok(Value::Null);
+                    };
+                    folder
                 };
+                let mut info = self.inspect(&chosen)?;
+                let root = info["root"].as_str().unwrap();
+                let branches = info["branches"].as_array().unwrap();
+                let default_branch = [&info["currentBranch"], &info["defaultBranch"], &branches[0]]
+                    .into_iter()
+                    .find(|name| branches.contains(name))
+                    .unwrap()
+                    .as_str()
+                    .unwrap();
                 let repo = if let Some(existing) = self
                     .settings
                     .repos
                     .iter()
-                    .find(|r| same_path(&r.path, &root))
-                    .cloned()
+                    .find(|r| same_path(&r.path, root))
                 {
-                    existing
+                    existing.clone()
                 } else {
-                    let r = Repo {
-                        path: root.clone(),
-                        branch: default_branch,
+                    let repo = Repo {
+                        path: root.into(),
+                        branch: default_branch.into(),
                         minutes: default_minutes(),
-                        enabled: false,
-                        cleanup_enabled: false,
-                        logo_path: None,
+                        ..Default::default()
                     };
-                    self.settings.repos.push(r.clone());
-                    self.save()?;
-                    r
+                    self.settings.repos.push(repo.clone());
+                    if let Err(error) = self.save_settings() {
+                        self.settings.repos.pop();
+                        return Err(error);
+                    }
+                    repo
                 };
-                Ok(json!({
-                    "config": { "repos": self.settings.repos },
-                    "repo": repo,
-                    "branches": branches,
-                }))
+                info["config"] = json!({ "repos": self.settings.repos });
+                info["repo"] = json!(repo);
+                Ok(info)
             }
             "choose-repo-logo" => {
                 let f = arg(args, 0)?;
@@ -1281,7 +1345,7 @@ impl Service {
                     .map_err(|_| "已有另一个 Git 同步任务正在运行，请稍候。".to_string())?;
                 let result = self
                     .root(&repo.path)
-                    .and_then(|root| self.run_branch_sync(&root, &repo.branch));
+                    .and_then(|root| self.run_branch_sync(&root, &repo.branch, &repo.upstream));
                 let _ = lock_file.unlock();
                 let now = Self::now_ms();
                 match result {
@@ -1392,50 +1456,108 @@ fn cli() -> Result<()> {
     }
     Ok(())
 }
+fn split_upstream<'a>(remotes: &[String], source: &'a str) -> Option<(&'a str, &'a str)> {
+    let remote = remotes
+        .iter()
+        .filter(|name| {
+            source
+                .strip_prefix(name.as_str())
+                .is_some_and(|rest| rest.starts_with('/'))
+        })
+        .max_by_key(|name| name.len())?;
+    Some((&source[..remote.len()], &source[remote.len() + 1..]))
+}
+
+fn default_upstream(remotes: &[String], branches: &[String], branch: &str) -> Option<String> {
+    let origin = format!("origin/{branch}");
+    if branches.contains(&origin) {
+        return Some(origin);
+    }
+    if let Some(source) = branches
+        .iter()
+        .find(|source| split_upstream(remotes, source).is_some_and(|(_, name)| name == branch))
+    {
+        return Some(source.clone());
+    }
+    if remotes.iter().any(|name| name == "origin") {
+        return Some(origin);
+    }
+    (remotes.len() == 1).then(|| format!("{}/{branch}", remotes[0]))
+}
+
 impl Service {
     fn git_text(&self, root: &str, args: &[&str]) -> Result<String> {
         let out = self.command(root, args, true)?;
         Ok(String::from_utf8_lossy(&out).trim().to_string())
     }
-    fn run_branch_sync(&self, root: &str, branch: &str) -> Result<String> {
-        let current = self
-            .git_text(root, &["branch", "--show-current"])
-            .unwrap_or_default();
+    fn run_branch_sync(&self, root: &str, branch: &str, upstream: &str) -> Result<String> {
+        let current = self.git_text(root, &["branch", "--show-current"])?;
         let on_target = current == branch;
-        self.command(root, ["fetch", "--prune", "origin"].as_slice(), false)?;
-        let remote_ref = format!("origin/{branch}");
+        let local_ref = format!("refs/heads/{branch}");
+        self.text(root, &["check-ref-format", &local_ref])?;
         if self
-            .git_text(root, &["rev-parse", "--verify", "--quiet", &remote_ref])
+            .text(root, &["show-ref", "--verify", "--quiet", &local_ref])
             .is_err()
         {
-            return Ok(format!("已拉取远端（未找到 {remote_ref}）"));
+            return Ok(format!("已跳过：本地分支 {branch} 不存在。"));
         }
+        let (remotes, remote_branches) = self.remote_branches(root)?;
+        let source = if upstream.is_empty() {
+            let Some(source) = default_upstream(&remotes, &remote_branches, branch) else {
+                return Ok("已跳过：没有可用的同名上游，请选择远程分支。".into());
+            };
+            source
+        } else {
+            upstream.to_string()
+        };
+        let Some((remote, remote_branch)) = split_upstream(&remotes, &source) else {
+            return Ok(format!("已跳过：{source} 的远程仓库不存在。"));
+        };
+        let remote_ref = format!("refs/heads/{remote_branch}");
+        self.text(root, &["check-ref-format", &remote_ref])?;
+        let tracking_ref = format!("refs/remotes/{source}");
+        let fetch = |spec: &str| {
+            self.command(
+                root,
+                &[
+                    "fetch",
+                    "--no-tags",
+                    "--no-recurse-submodules",
+                    "--no-prune",
+                    "--no-prune-tags",
+                    "--refmap=",
+                    "--",
+                    remote,
+                    spec,
+                ],
+                false,
+            )
+        };
+        fetch(&format!("{remote_ref}:{tracking_ref}"))?;
+        let remote_oid = self.text(
+            root,
+            &[
+                "rev-parse",
+                "--verify",
+                &format!("{tracking_ref}^{{commit}}"),
+            ],
+        )?;
         let cur_label = if current.is_empty() {
             "分离 HEAD"
         } else {
             current.as_str()
-        };
-        // The branch being compared: HEAD when it is checked out, otherwise the local target branch.
-        let local_ref = if on_target {
-            "HEAD".to_string()
-        } else {
-            let local = format!("refs/heads/{branch}");
-            if self
-                .git_text(root, &["rev-parse", "--verify", "--quiet", &local])
-                .is_err()
-            {
-                return Ok(format!(
-                    "已拉取远端（本地没有 {branch} 分支，当前分支为 {cur_label}）"
-                ));
-            }
-            local
         };
         let short = self
             .git_text(root, &["rev-parse", "--short", &local_ref])
             .unwrap_or_default();
         let counts_raw = self.git_text(
             root,
-            &["rev-list", "--left-right", "--count", &format!("{local_ref}...{remote_ref}")],
+            &[
+                "rev-list",
+                "--left-right",
+                "--count",
+                &format!("{local_ref}...{remote_oid}"),
+            ],
         )?;
         let parts: Vec<usize> = counts_raw
             .split_whitespace()
@@ -1449,13 +1571,10 @@ impl Service {
             && behind > 0
             && ahead == 0
             && !self
-                .git_text(root, &["status", "--porcelain"])
-                .unwrap_or_default()
+                .git_text(root, &["status", "--porcelain", "--untracked-files=normal"])?
                 .is_empty();
-        let elsewhere = !on_target
-            && behind > 0
-            && ahead == 0
-            && self.branch_checked_out(root, branch);
+        let elsewhere =
+            !on_target && behind > 0 && ahead == 0 && self.branch_checked_out(root, branch);
         match plan_sync(on_target, ahead, behind, dirty, elsewhere) {
             SyncPlan::UpToDate => Ok(format!("已是最新（{branch} @ {short}）")),
             SyncPlan::LocalAhead => Ok(format!("本地领先 {ahead} 个提交（{branch} @ {short}，未推送）")),
@@ -1472,7 +1591,10 @@ impl Service {
                 "已拉取，{branch} 落后 {behind} 个提交（当前分支为 {cur_label}，该分支已在另一个工作树检出，未自动合并）"
             )),
             SyncPlan::MergeCurrent => {
-                self.command(root, ["merge", "--ff-only", &remote_ref].as_slice(), false)?;
+                if self.text(root, &["branch", "--show-current"])? != branch {
+                    return Ok("已跳过：检查期间当前分支发生了变化。".into());
+                }
+                self.command(root, &["merge", "--ff-only", "--no-autostash", &remote_oid], false)?;
                 let after = self
                     .git_text(root, &["rev-parse", "--short", "HEAD"])
                     .unwrap_or_default();
@@ -1483,8 +1605,8 @@ impl Service {
             SyncPlan::FastForwardRef => {
                 // No `+` and no --force: git refuses anything that is not a fast-forward,
                 // and the working tree / current branch are never touched.
-                let spec = format!("refs/heads/{branch}:refs/heads/{branch}");
-                match self.command(root, ["fetch", "origin", &spec].as_slice(), false) {
+                let spec = format!("{remote_ref}:{local_ref}");
+                match fetch(&spec) {
                     Ok(_) => Ok(format!(
                         "已快进本地 {branch}（未切换分支，{behind} 个提交）"
                     )),
@@ -1749,7 +1871,7 @@ mod tests {
         push_from_other(&other, "c.txt");
         let s = service("ff-svc");
         let root = work.to_str().unwrap();
-        let msg = s.run_branch_sync(root, "main").unwrap();
+        let msg = s.run_branch_sync(root, "main", "").unwrap();
         assert_eq!(msg, "已快进本地 main（未切换分支，2 个提交）");
         assert_eq!(git(&work, &["branch", "--show-current"]), "feat/x");
         assert_eq!(
@@ -1757,9 +1879,9 @@ mod tests {
             git(&work, &["rev-parse", "origin/main"])
         );
         assert!(!work.join("b.txt").exists(), "working tree must be untouched");
-        let again = s.run_branch_sync(root, "main").unwrap();
+        let again = s.run_branch_sync(root, "main", "").unwrap();
         assert!(again.starts_with("已是最新（main @ "), "{again}");
-        assert_eq!(again, s.run_branch_sync(root, "main").unwrap());
+        assert_eq!(again, s.run_branch_sync(root, "main", "").unwrap());
     }
 
     #[test]
@@ -1774,7 +1896,7 @@ mod tests {
         let s = service("nff-svc");
         let root = work.to_str().unwrap();
         let before = git(&work, &["rev-parse", "main"]);
-        let msg = s.run_branch_sync(root, "main").unwrap();
+        let msg = s.run_branch_sync(root, "main", "").unwrap();
         assert!(msg.contains("分叉") && msg.contains("未自动合并"), "{msg}");
         assert_eq!(git(&work, &["rev-parse", "main"]), before);
 
@@ -1785,9 +1907,62 @@ mod tests {
         git(&work2, &["worktree", "add", wt.to_str().unwrap(), "main"]);
         push_from_other(&other2, "n.txt");
         let before = git(&work2, &["rev-parse", "main"]);
-        let msg = s.run_branch_sync(work2.to_str().unwrap(), "main").unwrap();
+        let msg = s.run_branch_sync(work2.to_str().unwrap(), "main", "").unwrap();
         assert!(msg.contains("另一个工作树") && msg.contains("未自动合并"), "{msg}");
         assert_eq!(git(&work2, &["rev-parse", "main"]), before);
+    }
+
+    #[test]
+    fn detects_worktree_branch_and_syncs_the_selected_remote_ref() {
+        let (origin, work, other) = fixture("upstream");
+        let subdir = work.join("subdir");
+        fs::create_dir(&subdir).unwrap();
+        git(&work, &["switch", "-c", "feature/local"]);
+        git(&work, &["remote", "rename", "origin", "mirror"]);
+        git(&other, &["push", "origin", "HEAD:refs/heads/feature/local"]);
+        git(&other, &["switch", "-c", "release/next"]);
+        commit(&other, "selected.txt");
+        git(&other, &["push", "origin", "release/next"]);
+        git(&work, &["fetch", "mirror"]);
+        let mut s = service("upstream-svc");
+        let info = s.inspect(subdir.to_str().unwrap()).unwrap();
+        assert_eq!(info["currentBranch"], "feature/local");
+        assert_eq!(
+            info["syncUpstreams"]["feature/local"],
+            "mirror/feature/local"
+        );
+        assert!(info["remoteBranches"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("mirror/release/next")));
+        let added = s.handle("choose", &[json!(subdir)]).unwrap();
+        let mut settings = added["repo"].clone();
+        assert_eq!(settings["branch"], "feature/local");
+        settings["upstream"] = json!("mirror/release/next");
+        let saved = s.handle("configure", &[settings]).unwrap();
+        assert_eq!(saved["upstream"], "mirror/release/next");
+        assert_eq!(
+            Service::open(s.dir.clone())
+                .unwrap()
+                .handle("initial", &[])
+                .unwrap()["config"]["repos"][0]["upstream"],
+            "mirror/release/next"
+        );
+        s.handle(
+            "sync",
+            &[added["repo"]["path"].clone(), json!({"manual": true})],
+        )
+        .unwrap();
+        assert_eq!(
+            git(&work, &["rev-parse", "HEAD"]),
+            git(&other, &["rev-parse", "HEAD"])
+        );
+        assert_eq!(git(&work, &["branch", "--show-current"]), "feature/local");
+        assert!(work.join("selected.txt").exists());
+        assert_eq!(
+            git(&origin, &["rev-parse", "refs/heads/feature/local"]),
+            git(&work, &["rev-parse", "mirror/feature/local"])
+        );
     }
 
     #[test]
@@ -1795,7 +1970,7 @@ mod tests {
         let (_o, work, other) = fixture("cur");
         push_from_other(&other, "b.txt");
         let s = service("cur-svc");
-        let msg = s.run_branch_sync(work.to_str().unwrap(), "main").unwrap();
+        let msg = s.run_branch_sync(work.to_str().unwrap(), "main", "").unwrap();
         assert!(msg.starts_with("已同步 main（") && msg.contains("快进 1 个提交"), "{msg}");
         assert!(work.join("b.txt").exists());
     }

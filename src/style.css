@@ -59,7 +59,9 @@
 .secondary:not(:disabled):hover{background:var(--line)}
 .primary{background:var(--solid);color:var(--on-solid);border:1px solid var(--solid);padding:0 16px}
 .primary:not(:disabled):hover{background:var(--accent)}
-.fields{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:21px}
+.checkout-branch{margin-top:16px;overflow-wrap:anywhere}.checkout-branch strong{color:var(--ink)}
+.fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:16px}
+.select-wrap:focus-within{outline:2px solid var(--accent);outline-offset:2px}
 .select-wrap{display:flex;align-items:center;gap:8px;height:39px;border:1px solid var(--line);border-radius:7px;padding:0 10px;background:var(--panel);color:var(--muted)}
 .select-wrap select{appearance:none;min-width:0;flex:1;background:transparent;border:0;color:var(--ink);outline:none;font-size:12px}
 .select-wrap option{background:var(--raised);color:white}

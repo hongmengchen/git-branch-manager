@@ -11,6 +11,7 @@ import { Cleanup, TaskDock, TaskDrawer } from './cleanup.jsx'
 import { MultiCleanup } from './multi-cleanup.jsx'
 import { ReviewRequests } from './review-requests.jsx'
 const canSelectFile = file => !/[RCUD]/.test(file.status) && !['AA', 'DD'].includes(file.status)
+const pathKey = path => path.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase()
 function FilePreview({ viewer, mode }) {
   if (viewer.missing) return <div className="viewer-message">此版本的文件已删除。</div>
   if (viewer.kind === 'html' && mode === 'preview') return <><div className="preview-note">预览已禁用脚本和外部资源；相对图片及样式可能无法显示。</div><iframe className="html-preview" title="HTML 效果预览" sandbox="" srcDoc={'<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; font-src data:">' + viewer.html}/></>
@@ -34,7 +35,10 @@ function RepoLogo({logo,size=16}) {
 }
 function App() {
   const [config, setConfig] = useState({ path: '', branch: '', minutes: 15 })
-  const [branches, setBranches] = useState([])
+  const [repoInfo, setRepoInfo] = useState(null)
+  const [deskProject, setDeskProject] = useState(null)
+  const [detectedRepo, setDetectedRepo] = useState(null)
+  const [configSaving, setConfigSaving] = useState(false)
   const [repos, setRepos] = useState([])
   const [logos,setLogos]=useState({})
   const [logoRevision,setLogoRevision]=useState(0)
@@ -112,7 +116,11 @@ function App() {
       setRepos(next.repos)
       setConfig(current => next.repos.find(repo => repo.path === current.path) ?? {path:'',branch:'',minutes:15})
     })
-    api.initial().then(async data => { setTasks(data.state.tasks||[]); setJournalWarning(data.state.journalWarning||''); setRepos(data.config.repos); setState(data.state); if (data.config.repos.length) await selectRepo(data.config.repos[0]) }).catch(err => setError(ipcMessage(err)))
+    const current = selection.current
+    api.initial().then(data => {
+      setTasks(data.state.tasks || []); setJournalWarning(data.state.journalWarning || ''); setRepos(data.config.repos); setState(data.state)
+      if (selection.current === current && data.config.repos.length) selectRepo(data.config.repos[0], null, true)
+    }).catch(err => setError(ipcMessage(err)))
     return unsubscribe
   }, [])
   useEffect(() => {
@@ -202,25 +210,69 @@ function App() {
     return () => timers.forEach(clearInterval)
   }, [repos.map(r => `${r.path}:${r.enabled}:${r.minutes}`).join('|')])
   async function action(fn) { setError(''); try { await fn() } catch (e) { setError(ipcMessage(e)) } }
-  async function selectRepo(repo) { const current = ++selection.current; setPage('sync'); setError(''); setConfig(repo); setBranches([]); try { const info = await api.inspect(repo.path); if (selection.current === current) setBranches(info.branches) } catch (e) { if (selection.current === current) setError('无法打开仓库：' + ipcMessage(e)) } }
-  async function choose() { await action(async () => { const result = await api.choose(); if (result) { selection.current++; setPage('sync'); setRepos(result.config.repos); setConfig(result.repo); setBranches(result.branches) } }) }
-  async function remove() { await action(async () => { const result = await api.remove(config.path); setRepos(result.repos); if (result.repos.length) await selectRepo(result.repos[0]); else { selection.current++; setConfig({ path: '', branch: '', minutes: 15 }); setBranches([]) } }) }
+  async function refreshRepoInfo(folder, current = selection.current) {
+    try {
+      const info = await api.inspect(folder)
+      if (selection.current === current) setRepoInfo(info)
+    } catch (e) {
+      if (selection.current === current) setError('无法打开仓库：' + ipcMessage(e))
+    }
+  }
+  function selectRepo(repo, info = null, fromInitial = false) {
+    const current = ++selection.current
+    if (!fromInitial) { setDeskProject(null); setDetectedRepo(null) }
+    setPage('sync'); setError(''); setConfig(repo); setRepoInfo(info)
+    if (!info) return refreshRepoInfo(repo.path, current)
+  }
+  async function choose(folder) {
+    await action(async () => {
+      const result = await (folder ? api.choose(folder) : api.choose())
+      if (result) { setRepos(result.config.repos); selectRepo(result.repo, result) }
+    })
+  }
+  async function remove() { await action(async () => { const result = await api.remove(config.path); setRepos(result.repos); if (result.repos.length) await selectRepo(result.repos[0]); else { selection.current++; setConfig({ path: '', branch: '', minutes: 15 }); setRepoInfo(null) } }) }
   async function chooseLogo(){await action(async()=>{if(await api.chooseRepoLogo(config.path))setLogoRevision(value=>value+1)})}
   async function resetLogo(){await action(async()=>{await api.resetRepoLogo(config.path);setLogoRevision(value=>value+1)})}
-  async function save(next) { const current = selection.current; await action(async () => { const saved = await api.configure(next); if (selection.current === current) setConfig(saved); setRepos(items => items.map(item => item.path === saved.path ? saved : item)) }) }
-  const [deskProject,setDeskProject]=useState('')
-  useEffect(()=>window.desk?.on('project',({project})=>{setQuery(project||'');setDeskProject(project||'')}),[])
-  useEffect(()=>{
-    const match=repos.find(r=>r.path.replaceAll('\\','/').toLowerCase()===deskProject.replaceAll('\\','/').toLowerCase())
-    if(match){selectRepo(match);setDeskProject('');setQuery('')}
-  },[deskProject,repos])
+  async function save(next) {
+    const current = selection.current
+    setConfigSaving(true)
+    try {
+      await action(async () => {
+        const saved = await api.configure(next)
+        if (selection.current === current) setConfig(saved)
+        setRepos(items => items.map(item => item.path === saved.path ? saved : item))
+      })
+    } finally { setConfigSaving(false) }
+  }
+  useEffect(() => window.desk?.on('project', value => {
+    setDetectedRepo(null)
+    setDeskProject({ folder: typeof value === 'string' ? value : value?.project })
+  }), [])
+  useEffect(() => window.desk?.on('visibility', visible => {
+    if (visible && config.path) refreshRepoInfo(config.path)
+  }), [config.path])
+  useEffect(() => {
+    if (!deskProject?.folder) return
+    let current = true
+    api.inspect(deskProject.folder).then(info => { if (current) setDetectedRepo(info) }).catch(() => {})
+    return () => { current = false }
+  }, [deskProject])
+  useEffect(() => {
+    if (!deskProject || !detectedRepo) return
+    const match = repos.find(repo => pathKey(repo.path) === pathKey(detectedRepo.root))
+    if (match) { setQuery(''); selectRepo(match, detectedRepo) }
+  }, [deskProject, detectedRepo, repos])
+  const branches = repoInfo?.branches || []
+  const remoteBranches = repoInfo?.remoteBranches || []
+  const automaticUpstream = repoInfo?.syncUpstreams?.[config.branch]
+  const syncUnavailable = configSaving || !repoInfo || !branches.includes(config.branch) || !(config.upstream || automaticUpstream)
   const matchingRepos = repos.filter(repo => repo.path.toLowerCase().includes(query.trim().toLowerCase()))
   const selectableFiles = files.filter(canSelectFile)
   const visibleBranches = (branchData?.branches || []).filter(b => (branchFilter === 'all' || (branchFilter === 'local' ? b.local : b.remotes.length)) && (b.name.toLocaleLowerCase().includes(branchSearch.trim().toLocaleLowerCase()) || b.remotes.some(r => `${r.remote}/${b.name}`.toLocaleLowerCase().includes(branchSearch.trim().toLocaleLowerCase()))))
   const name = config.path ? config.path.split(/[\\/]/).filter(Boolean).pop() : ''
   return <div className="shell">
     <aside className="sidebar">
-      <div className="brand"><img className="brand-logo" src={brandIcon} alt=""/><span>Git 仓库</span>{window.desk?.previewImport && <button disabled={importing} onClick={()=>migrate(false)} title="从旧版导入关注仓库">导入</button>}<button className="add-repo" aria-label="添加仓库" title="添加仓库" onClick={choose}><Plus size={18}/></button></div>
+      <div className="brand"><img className="brand-logo" src={brandIcon} alt=""/><span>Git 仓库</span>{window.desk?.previewImport && <button disabled={importing} onClick={()=>migrate(false)} title="从旧版导入关注仓库">导入</button>}<button className="add-repo" aria-label="添加仓库" title="添加仓库" onClick={() => choose()}><Plus size={18}/></button></div>
       <div className="repo-filter"><Search size={15}/><input type="search" className="repo-search" aria-label="搜索仓库" placeholder="搜索仓库" value={query} onChange={e=>setQuery(e.target.value)}/></div>
       <div className="nav-title"><span>本地仓库</span><span>{matchingRepos.length}</span></div>
       <nav className="repo-nav" aria-label="仓库列表">
@@ -233,24 +285,45 @@ function App() {
     </aside>
     <main>
       {migration && <dialog open aria-label="导入旧版仓库" style={{zIndex:20,maxWidth:"80%",color:"inherit",background:"var(--panel, Canvas)"}}><h3>旧版仓库</h3>{migration.message || <><p>仅补充以下仓库。同步与清理保持关闭。</p><ul style={{maxHeight:"40vh",overflow:"auto"}}>{migration.paths.map(p=><li key={p}>{p}</li>)}</ul><button className="primary" disabled={importing} onClick={()=>migrate(true)}>确认导入</button></>} <button disabled={importing} onClick={()=>setMigration(null)}>关闭</button></dialog>}
-      {!config.path ? <div className="welcome">
+      {detectedRepo && deskProject ? <div className="welcome">
+        <FolderGit2 size={40} aria-hidden="true"/>
+        <h1>检测到当前 Git 仓库</h1>
+        <p>{detectedRepo.root}</p>
+        <p>当前检出 {detectedRepo.currentBranch || '分离 HEAD'}</p>
+        <button className="primary" type="button" onClick={() => choose(detectedRepo.root)}><Plus size={16}/>添加当前仓库</button>
+        {error && <div role="alert" className="error">{error}</div>}
+      </div> : !config.path ? <div className="welcome">
         <img src={brandIcon} width="48" height="48" alt=""/>
         <h1>{repos.length ? '选择一个仓库' : '添加第一个 Git 仓库'}</h1>
         <p>{repos.length ? '从左侧选择仓库，查看分支与工作区变更。' : '选择本地项目，查看分支、检查变更或设置定时同步。'}</p>
-        <button className="primary" onClick={choose}><Plus size={16}/>添加本地仓库</button>
+        <button className="primary" onClick={() => choose()}><Plus size={16}/>添加本地仓库</button>
         <button className="secondary" onClick={()=>setMultiCleanup(true)}>跨仓库清理审查</button>
         {error && <div role="alert" className="error">{error}</div>}
       </div> : <>
       <header><div className="breadcrumb"><RepoLogo logo={logos[config.path]} size={17}/><strong title={config.path}>{name}</strong></div><OpenProject repo={config.path} folder={config.path} onError={setOpenError}/></header>{openError&&<div className="error" role="alert">{openError}</div>}
-      <nav className="page-nav" aria-label="仓库页面"><button aria-current={page === 'sync' ? 'page' : undefined} onClick={() => setPage('sync')}>同步概览</button><button aria-current={page === 'branches' ? 'page' : undefined} disabled={!config.path} onClick={() => setPage('branches')}>分支</button><button aria-current={page === 'requests' ? 'page' : undefined} disabled={!config.path} onClick={() => setPage('requests')}>合并请求</button><button aria-current={page === 'changes' ? 'page' : undefined} disabled={!config.path} onClick={() => setPage('changes')}>工作区变更</button></nav>
+      <nav className="page-nav" aria-label="仓库页面"><button aria-current={page === 'sync' ? 'page' : undefined} onClick={() => { setPage('sync'); refreshRepoInfo(config.path) }}>同步概览</button><button aria-current={page === 'branches' ? 'page' : undefined} disabled={!config.path} onClick={() => setPage('branches')}>分支</button><button aria-current={page === 'requests' ? 'page' : undefined} disabled={!config.path} onClick={() => setPage('requests')}>合并请求</button><button aria-current={page === 'changes' ? 'page' : undefined} disabled={!config.path} onClick={() => setPage('changes')}>工作区变更</button></nav>
       <div className={'content-scroll' + (page === 'branches' && config.path ? ' branch-content-scroll' : '')}><div className={'content' + (page === 'branches' && config.path ? ' branch-content' : '')}>
         {page !== 'branches' || !config.path ? <>
         {page==='requests' && config.path && <ReviewRequests key={config.path} folder={config.path}/>}
         {page==='sync' && <section className="panel repository"><div className="section-top"><h2>同步设置</h2><span className={'pill ' + (job.running ? 'on' : '')}><span className="dot"/>{job.running ? '运行中' : '未启动'}</span></div>
           <label>当前仓库</label><div className="repo-select"><div className="folder-icon"><RepoLogo logo={logos[config.path]} size={21}/></div><div className="repo-text"><strong>{name || '添加一个本地仓库'}</strong><span title={config.path}>{config.path || '从左侧添加 Git 仓库'}</span></div>{config.path && <button className="secondary" disabled={locked} onClick={remove}>移除</button>}</div>
           <div className="repo-logo-actions"><button type="button" onClick={chooseLogo}>选择 Logo</button>{config.logoPath&&<button type="button" onClick={resetLogo}>恢复自动识别</button>}<span>{logos[config.path]?.customUnavailable?'自定义 Logo 不可用，已尝试自动识别':logos[config.path]?.source==='custom'?'自定义 Logo':logos[config.path]?.source==='auto'?'已自动识别 Logo':'未找到 Logo，使用默认图标'}</span></div>
-          <div className="fields"><div><label htmlFor="branch">目标分支</label><div className="select-wrap"><GitBranch size={16}/><select id="branch" disabled={!config.path || locked} value={config.branch} onChange={e => save({...config, branch:e.target.value})}>{branches.length === 0 && <option value="">选择仓库后显示</option>}{branches.map(b => <option key={b} value={b}>{b}</option>)}</select><ChevronDown size={15}/></div></div><div><label htmlFor="interval">检查间隔</label><div className="select-wrap"><Clock3 size={16}/><select id="interval" disabled={!config.path || locked} value={config.minutes} onChange={e => save({...config, minutes:Number(e.target.value)})}>{[1,5,15,30,60,120,360,720,1440].map(n => <option value={n} key={n}>{n < 60 ? `${n} 分钟` : `${n/60} 小时`}</option>)}</select><ChevronDown size={15}/></div></div></div>
-          <div className="actions"><button className="primary" disabled={!config.path || (job.busy && !job.running)} onClick={() => action(() => toggleSync(config.path))}>{job.running ? <Square size={15} fill="currentColor"/> : <Play size={16} fill="currentColor"/>}{job.running ? '停止定时同步' : '开始定时同步'}</button><button className="secondary" disabled={!config.path || job.busy} onClick={() => action(() => runSync(config.path, true))}><RefreshCw size={16} className={job.busy ? 'spin' : ''}/>立即检查</button></div>
+          {repoInfo && <p className="checkout-branch">当前检出 <strong>{repoInfo.currentBranch || '分离 HEAD'}</strong></p>}
+          <div className="fields">
+            <div><label htmlFor="branch">同步本地分支</label><div className="select-wrap"><GitBranch size={16}/>
+              <select id="branch" disabled={!repoInfo || locked || configSaving} value={config.branch} onChange={e => save({...config, branch:e.target.value, upstream:''})}>
+                {!branches.includes(config.branch) && <option value={config.branch}>{config.branch || '请选择本地分支'}</option>}
+                {branches.map(branch => <option key={branch} value={branch}>{branch}</option>)}
+              </select><ChevronDown size={15}/></div></div>
+            <div><label htmlFor="upstream">同步上游分支</label><div className="select-wrap"><Cloud size={16}/>
+              <select id="upstream" disabled={!repoInfo || locked || configSaving} value={config.upstream || ''} onChange={e => save({...config, upstream:e.target.value})}>
+                <option value="">{!repoInfo ? '正在读取分支…' : automaticUpstream ? `${automaticUpstream}（自动）` : '自动 · 无可用同名分支'}</option>
+                {config.upstream && !remoteBranches.includes(config.upstream) && <option value={config.upstream}>{config.upstream}（本地未缓存）</option>}
+                {remoteBranches.map(branch => <option key={branch} value={branch}>{branch}</option>)}
+              </select><ChevronDown size={15}/></div></div>
+            <div><label htmlFor="interval">检查间隔</label><div className="select-wrap"><Clock3 size={16}/><select id="interval" disabled={locked || configSaving} value={config.minutes} onChange={e => save({...config, minutes:Number(e.target.value)})}>{[1,5,15,30,60,120,360,720,1440].map(n => <option value={n} key={n}>{n < 60 ? `${n} 分钟` : `${n/60} 小时`}</option>)}</select><ChevronDown size={15}/></div></div>
+          </div>
+          <div className="actions"><button className="primary" disabled={!job.running && (job.busy || syncUnavailable)} onClick={() => action(() => toggleSync(config.path))}>{job.running ? <Square size={15} fill="currentColor"/> : <Play size={16} fill="currentColor"/>}{job.running ? '停止定时同步' : '开始定时同步'}</button><button className="secondary" disabled={job.busy || syncUnavailable} onClick={() => action(() => runSync(config.path, true))}><RefreshCw size={16} className={job.busy ? 'spin' : ''}/>立即检查</button></div>
         </section>}
         {error && <div className="error"><AlertCircle size={16}/>{error}</div>}
         {page==='changes' && config.path && <section className="changes"><div className="activity-heading"><div><h2>工作区变更</h2><p>有未提交或未跟踪的文件时，同步会跳过。</p></div><button className="secondary" onClick={refreshFiles}><RefreshCw size={14}/>刷新</button></div>

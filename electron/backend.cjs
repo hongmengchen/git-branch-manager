@@ -6,7 +6,7 @@ const { promisify } = require('node:util')
 const { createSettingsStore } = require('./settings.cjs')
 const { listChanges, readPreview, prepareChange, applyChange, prepareTrashBatch, applyTrashBatch } = require('./changes.cjs')
 const { createScheduler } = require('./scheduler.cjs')
-const { syncBranch } = require('./sync.cjs')
+const { syncBranch, readUpstreams, defaultUpstream } = require('./sync.cjs')
 const { assertNoLegacySync, assertV1Offline, claimSync } = require('./legacy-sync.cjs')
 const { listBranches } = require('./branches.cjs')
 const { createBranchIndex } = require('./branch-index.cjs')
@@ -43,11 +43,15 @@ exports.start = async ({ handle, emit, dir, cache, legacy, syncRunner, generatio
   }
   async function inspect(folder) {
     const root = await git(folder, ['rev-parse', '--show-toplevel'])
-    const branches = (await git(root, ['for-each-ref', '--format=%(refname:short)', 'refs/heads/'])).split(/\r?\n/).filter(Boolean)
+    const read = (...args) => git(root, args)
+    const branches = (await read('for-each-ref', '--format=%(refname:lstrip=2)', 'refs/heads/')).split(/\r?\n/).filter(Boolean)
     if (!branches.length) throw new Error('仓库没有可用的本地分支。')
+    const currentBranch = await read('branch', '--show-current')
+    const refs = await readUpstreams(read)
+    const syncUpstreams = Object.fromEntries(branches.map(branch => [branch, defaultUpstream(refs, branch)]))
     let defaultBranch = ''
-    try { defaultBranch = (await git(root, ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'])).replace(/^origin\//, '') } catch {}
-    return { root, branches, defaultBranch }
+    try { defaultBranch = (await read('symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD')).replace(/^origin\//, '') } catch {}
+    return { root, branches, currentBranch, remoteBranches: refs.remoteBranches, syncUpstreams, defaultBranch }
   }
   function getRepo(folder) { const repo = config.repos.find(r => r.path === folder); if (!repo) throw new Error('找不到该仓库。'); return repo }
   function getJob(repo) { return scheduler.jobFor(repo) }
@@ -68,11 +72,7 @@ exports.start = async ({ handle, emit, dir, cache, legacy, syncRunner, generatio
       // Stopping during an asynchronous preflight must not launch a new write.
       if(current && !current())return
       if(syncRunner)message=await syncRunner(repo)
-      else if (process.platform === 'win32') {
-        const base = path.dirname(__dirname)
-        const { stdout } = await exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(base, 'electron', 'run-sync.ps1'), path.join(base, 'sync.ps1'), repo.path, repo.branch], { timeout: 120000, windowsHide: true, maxBuffer: 1024 * 1024 })
-        message = stdout.trim() || '检查完成。'
-      } else message = await syncBranch(repo.path, repo.branch)
+      else message = await syncBranch(repo.path, repo.branch, repo.upstream)
       message = require('./cleanup.cjs').redact(message)
       job.syncResult = { message, time: new Date().toISOString() }; log(repo, message)
     } catch (error) { const message = require('./cleanup.cjs').redact(`检查失败：${error.killed ? '连接超时。' : (error.stderr || error.message).trim()}`); job.syncResult = { message, time: new Date().toISOString() }; log(repo, message) }
@@ -92,26 +92,29 @@ exports.start = async ({ handle, emit, dir, cache, legacy, syncRunner, generatio
     if(source!=='terminal'&&!scheduled){scheduled=true;startScheduler()}
     return {config,state,platform:process.platform}
   })
-  async function choose(native,options={}){
-    const result = await native("directory", { properties: ['openDirectory'], title: '选择 Git 仓库' })
-    if (result.canceled) return null
-    const info = await inspect(result.filePaths[0])
+  async function addRepo(folder, options={}) {
+    const info = await inspect(folder)
     if(options.branch!==undefined && (typeof options.branch!=='string'||!info.branches.includes(options.branch)))throw Error('请选择有效的本地分支。')
     const minutes=options.minutes===undefined?15:Number(options.minutes)
     if(!Number.isInteger(minutes)||minutes<1||minutes>1440)throw Error('检查间隔须为 1–1440 分钟。')
     const existing = config.repos.find(r => process.platform === 'win32' ? r.path.toLowerCase() === info.root.toLowerCase() : r.path === info.root)
     if (existing) {
       if(options.branch!==undefined||options.minutes!==undefined)await configureRepo({path:existing.path,branch:options.branch??existing.branch,minutes:options.minutes??existing.minutes})
-      return { repo: existing, branches: info.branches, config }
+      return { ...info, repo: existing, config }
     }
-    const repo = { path: info.root, branch: options.branch || [info.defaultBranch, 'main', 'master', info.branches[0]].find(b => info.branches.includes(b)), minutes, enabled: false }
+    const repo = { path: info.root, branch: options.branch || [info.currentBranch, info.defaultBranch, 'main', 'master', info.branches[0]].find(b => info.branches.includes(b)), minutes, enabled: false }
     config.repos.push(repo)
     try{await save()}catch(error){config.repos=config.repos.filter(r=>r!==repo);throw error}
     log(repo, '仓库已添加，可以开始同步。')
     branchIndex.refreshKnown(repo)
-    return { repo, branches: info.branches, config }
+    return { ...info, repo, config }
   }
-  handle('choose',choose)
+  handle('choose', async (native, folder) => {
+    if (typeof folder === 'string' && path.isAbsolute(folder)) return addRepo(folder)
+    const result = await native('directory', { properties: ['openDirectory'], title: '选择 Git 仓库' })
+    if (!result.canceled) return addRepo(result.filePaths[0])
+    return null
+  })
   handle('repo-logos',async()=>Promise.all(config.repos.map(repoLogo)))
   handle('choose-repo-logo',async(native,folder)=>{
     const repo=getRepo(folder)
@@ -127,7 +130,7 @@ exports.start = async ({ handle, emit, dir, cache, legacy, syncRunner, generatio
     delete getRepo(folder).logoPath
     await save();notify()
   })
-  handle('terminal-add',(_,folder,options)=>choose(async()=>({filePaths:[path.resolve(folder)]}),options))
+  handle('terminal-add',(_,folder,options)=>addRepo(path.resolve(folder),options))
   handle('terminal-query',async (_,folder,kind)=>{
     const info=await inspect(path.resolve(folder))
     if(kind==='branches')return listBranches(info.root,info.defaultBranch)
@@ -167,7 +170,10 @@ exports.start = async ({ handle, emit, dir, cache, legacy, syncRunner, generatio
     job.keepAlive=false;notify()
     return {repo:{...repo},running:false,notice:'已停止后续定时检查；正在进行的检查不会被终止。'}
   })
-  handle('inspect', async (native, folder) => inspect(getRepo(folder).path))
+  handle('inspect', async (_, folder) => {
+    if (typeof folder !== 'string' || !path.isAbsolute(folder)) throw Error('仓库路径无效。')
+    return inspect(folder)
+  })
   handle('branches', async (native, folder, base, force) => {
     const repo = getRepo(folder)
     if (typeof base !== 'string' || base.length > 1024) throw new Error('无效的对比基准。')
@@ -486,8 +492,10 @@ exports.start = async ({ handle, emit, dir, cache, legacy, syncRunner, generatio
     if (!info.branches.includes(changes.branch)) throw new Error('请选择有效的本地分支。')
     const minutes = Number(changes.minutes)
     if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) throw new Error('检查间隔须为 1–1440 分钟。')
-    const previous={branch:repo.branch,minutes:repo.minutes}
-    Object.assign(repo, { branch: changes.branch, minutes })
+    const upstream = changes.upstream ?? (repo.branch === changes.branch ? repo.upstream : '')
+    if (upstream && upstream !== repo.upstream && !info.remoteBranches.includes(upstream)) throw new Error('请选择有效的远程分支。')
+    const previous={branch:repo.branch,minutes:repo.minutes,upstream:repo.upstream}
+    Object.assign(repo, { branch: changes.branch, minutes, upstream })
     try{await save()}catch(error){Object.assign(repo,previous);throw error}
     notify(); return { ...repo }
   }
