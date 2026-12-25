@@ -1,3 +1,4 @@
+mod branches;
 mod cleanup;
 mod extras;
 
@@ -182,6 +183,7 @@ struct Service {
     saved_settings: String,
     scans: std::collections::HashMap<String, Value>,
     tasks: std::collections::HashMap<String, Value>,
+    branch_index: branches::BranchIndex,
 }
 
 impl Service {
@@ -250,6 +252,7 @@ impl Service {
         let migrated = !legacy.is_empty();
         store.merge_legacy(legacy);
         store.flush(&history_file, Self::now_ms(), true)?;
+        let branch_index = branches::BranchIndex::load(&dir.join("branch-index.json"));
         let mut service = Self {
             dir,
             settings,
@@ -258,6 +261,7 @@ impl Service {
             saved_settings: String::new(),
             scans: HashMap::new(),
             tasks: HashMap::new(),
+            branch_index,
         };
         if migrated || !file.exists() {
             // Rewrites settings.json without the legacy history (or creates it).
@@ -387,91 +391,14 @@ impl Service {
     }
     fn branch_rows(&self, folder: &str, base: &str) -> Result<Value> {
         let root = self.root(folder)?;
-        let data = self.text(
-            &root,
-            &[
-                "for-each-ref",
-                "--format=%(refname)%00%(objectname)%00%(HEAD)",
-                "refs/heads/",
-                "refs/remotes/",
-            ],
-        )?;
-        let remotes = lines(&self.text(&root, &["remote"]).unwrap_or_default());
-        let mut rows = Vec::new();
-        for line in data.split('\n').filter(|x| !x.is_empty()) {
-            let p: Vec<&str> = line.split('\0').collect();
-            if p.len() < 3 {
-                continue;
-            };
-            let local = p[0].starts_with("refs/heads/");
-            let short = &p[0][if local { 11 } else { 13 }..];
-            let remote = if local {
-                "".to_string()
-            } else {
-                remotes
-                    .iter()
-                    .find(|r| short.starts_with(&format!("{}/", r)))
-                    .cloned()
-                    .unwrap_or_default()
-            };
-            let name = if local {
-                short.to_string()
-            } else {
-                short
-                    .strip_prefix(&format!("{}/", remote))
-                    .unwrap_or(short)
-                    .to_string()
-            };
-            if !name.is_empty() {
-                rows.push(json!({"ref":p[0],"oid":p[1],"name":name,"remote":remote,"type":if local{"local"}else{"remote"},"current":p[2]=="*"}))
-            }
-        }
-        let locals: Vec<Value> = rows
+        let configured = self
+            .settings
+            .repos
             .iter()
-            .filter(|r| r["type"] == "local")
-            .cloned()
-            .collect();
-        let fallback = if base.is_empty() {
-            self.text(
-                &root,
-                &[
-                    "symbolic-ref",
-                    "--quiet",
-                    "--short",
-                    "refs/remotes/origin/HEAD",
-                ],
-            )
-            .unwrap_or_default()
-            .trim_start_matches("origin/")
-            .to_string()
-        } else {
-            base.to_string()
-        };
-        let base_name = if locals.iter().any(|r| r["name"] == fallback) {
-            fallback
-        } else {
-            locals
-                .first()
-                .and_then(|r| r["name"].as_str())
-                .unwrap_or("")
-                .to_string()
-        };
-        let mut groups = Vec::new();
-        for row in rows {
-            let name = row["name"].as_str().unwrap_or("").to_string();
-            if let Some(g) = groups.iter_mut().find(|g: &&mut Value| g["name"] == name) {
-                if row["type"] == "local" {
-                    g["local"] = row
-                } else {
-                    g["remotes"].as_array_mut().unwrap().push(row)
-                }
-            } else {
-                groups.push(json!({"name":name,"local":if row["type"]=="local"{row.clone()}else{Value::Null},"remotes":if row["type"]=="local"{vec![]}else{vec![row]}}))
-            }
-        }
-        Ok(
-            json!({"base":base_name,"baseExists":locals.iter().any(|r|r["name"]==base_name),"baseOptions":locals.iter().filter_map(|r|r["name"].as_str()).collect::<Vec<_>>(),"branches":groups}),
-        )
+            .find(|r| same_path(&r.path, &root))
+            .map(|r| r.branch.as_str())
+            .unwrap_or("");
+        branches::list_branches(&root, configured, base)
     }
     fn changes(&self, folder: &str) -> Result<Value> {
         let root = self.root(folder)?;
@@ -533,10 +460,23 @@ impl Service {
             })),
             "state" => Ok(self.state_payload()),
             "inspect" => self.inspect(arg(args, 0)?),
-            "branches" => self.branch_rows(
-                arg(args, 0)?,
-                args.get(1).and_then(Value::as_str).unwrap_or(""),
-            ),
+            "branches" => {
+                let folder = arg(args, 0)?;
+                let base = args.get(1).and_then(Value::as_str).unwrap_or("");
+                let force = args.get(2).and_then(Value::as_bool).unwrap_or(false);
+                let root = self.root(folder)?;
+                let configured = self
+                    .settings
+                    .repos
+                    .iter()
+                    .find(|r| same_path(&r.path, &root))
+                    .map(|r| r.branch.clone())
+                    .unwrap_or_default();
+                let index_file = self.dir.join("branch-index.json");
+                Ok(self
+                    .branch_index
+                    .query(&index_file, &root, &configured, base, force))
+            }
             "terminal-query" => {
                 let f = arg(args, 0)?;
                 match args.get(1).and_then(Value::as_str).unwrap_or("") {
@@ -1425,7 +1365,7 @@ fn chrono_like_now() -> String {
 fn cli() -> Result<()> {
     let a: Vec<String> = env::args().skip(1).collect();
     if a.iter().any(|x| x == "--version") {
-        println!("2.0.6");
+        println!("2.0.8");
         return Ok(());
     }
     if a.iter().any(|x| x == "--help") {
