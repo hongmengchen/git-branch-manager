@@ -57,13 +57,13 @@ TUI 用方向键选择、Enter 查看、Esc 返回、q 退出。普通命令不�
 
 默认仅选本地项。被关联工作树占用的分支和工作树活动状态无法可靠确认，默认保留；即使文件干净，也不会自动移除目录。勾选「包含远端」会清空之前的选择，审查时请核对所有同名远端。最终系统确认默认取消。执行前重新比对基准、引用和工作树，远端逐条带预期提交校验，本地使用 `git branch -d`，不会强制清除文件。按工作树、本地分支、远端顺序执行；远端拒绝时已完成的本地步骤不会自动回滚。
 
-跨仓库审查可通过分支页的「跨仓库清理」或 [CLI](docs/cleanup-cli.md) 使用。GitHub 仓库身份通过仓库 ID 核实，重命名后的独立克隆也参与占用检查。计划默认只读；独立克隆和活动状态未知的工作树不会自动删除。Agent 使用说明随包提供在 `skills/git-branch-review/SKILL.md`，不会自动安装。
+跨仓库审查可通过分支页的「跨仓库清理」或 [CLI](docs/cleanup-cli.md) 使用。GitHub 仓库身份通过仓库 ID 核实，重命名后的独立克隆也参与占用检查。计划默认只读；独立克隆和活动状态未知的工作树不会自动删除。Agent 使用说明随包提供在 `skills/git-branch-manager-use/SKILL.md`，不会自动安装。
 
 任务抽屉显示当前目录、命令和按候选计算的处理进度。点击「转到后台」或按 Esc 收起，在侧栏重新打开。失败和部分完成都计入已处理，展开查看每步耗时、退出码、本地 pre-push 拦截或服务端拒绝原因。点击失败项的复制图标可复制目录、命令、诊断和已记录的输出。进程意外中断后请重新扫描，工具不自动重试。最近 20 批记录保存在 `%LOCALAPPDATA%\hmck\git-branch-manager\cleanup-tasks.json`，包含本机路径、引用名和截断的错误信息。已过滤常见地址与凭据格式，对外分享前仍请检查。
 
 ### Codex 和其他 Agent
 
-通用包和 npm 包带有可选 [git-branch-review 技能](skills/git-branch-review/SKILL.md)。可将其目录复制到 `~/.codex/skills/`，确保 1.3 及以上命令在 PATH 中，或直接指定通用包的 cli.cjs。TUI 选中仓库按 `x` 查看建议，`t` 查看任务，`r` 刷新。
+通用包和 npm 包带有可选 [git-branch-manager-use 技能](skills/git-branch-manager-use/SKILL.md)。可将其目录复制到 `~/.codex/skills/`，确保 1.3 及以上命令在 PATH 中，或直接指定通用包的 cli.cjs。TUI 选中仓库按 `x` 查看建议，`t` 查看任务，`r` 刷新。
 
 ```powershell
 node cli.cjs review --project . --limit 5 --json

@@ -1,0 +1,40 @@
+name: Sync skill to skills catalog
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'skills/git-branch-manager-use/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-skill-git-branch-manager-use
+  cancel-in-progress: false
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Trigger hongmengchen/skills sync
+        env:
+          GH_TOKEN: ${{ secrets.SKILLS_SYNC_TOKEN }}
+          SKILL_NAME: git-branch-manager-use
+          SOURCE_REPO: ${{ github.repository }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          set -eu
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "::notice::SKILLS_SYNC_TOKEN is not configured; skipping immediate dispatch. Daily sync in hongmengchen/skills will pick up changes once published."
+            exit 0
+          fi
+          jq -n \
+            --arg event_type "skill-updated" \
+            --arg skill "$SKILL_NAME" \
+            --arg repo "$SOURCE_REPO" \
+            --arg sha "$SOURCE_SHA" \
+            '{event_type: $event_type, client_payload: {skill: $skill, repo: $repo, sha: $sha}}' \
+            | gh api --method POST repos/hongmengchen/skills/dispatches --input -

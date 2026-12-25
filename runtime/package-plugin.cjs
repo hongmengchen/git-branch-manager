@@ -13,7 +13,7 @@ async function build(){
   }
   if(id==='git-branch-manager'){
     fs.copyFileSync('sync.ps1',path.join(root,'sync.ps1'))
-    const skill='skills/git-branch-review/SKILL.md'
+    const skill='skills/git-branch-manager-use/SKILL.md'
     fs.cpSync(skill,path.join(root,skill))
     fs.mkdirSync(path.join(root,'docs'),{recursive:true})
     fs.copyFileSync('docs/cleanup-cli.md',path.join(root,'docs','cleanup-cli.md'))
