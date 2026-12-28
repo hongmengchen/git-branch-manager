@@ -1068,12 +1068,7 @@ impl Service {
                 let mut info = self.inspect(&chosen)?;
                 let root = info["root"].as_str().unwrap();
                 let branches = info["branches"].as_array().unwrap();
-                let default_branch = [&info["currentBranch"], &info["defaultBranch"], &branches[0]]
-                    .into_iter()
-                    .find(|name| branches.contains(name))
-                    .unwrap()
-                    .as_str()
-                    .unwrap();
+                let default_branch = pick_default_branch(&info, branches);
                 let repo = if let Some(existing) = self
                     .settings
                     .repos
@@ -1365,7 +1360,7 @@ fn chrono_like_now() -> String {
 fn cli() -> Result<()> {
     let a: Vec<String> = env::args().skip(1).collect();
     if a.iter().any(|x| x == "--version") {
-        println!("2.0.8");
+        println!("2.0.9");
         return Ok(());
     }
     if a.iter().any(|x| x == "--help") {
@@ -1406,6 +1401,24 @@ fn split_upstream<'a>(remotes: &[String], source: &'a str) -> Option<(&'a str, &
         })
         .max_by_key(|name| name.len())?;
     Some((&source[..remote.len()], &source[remote.len() + 1..]))
+}
+
+fn pick_default_branch<'a>(info: &'a Value, branches: &'a [Value]) -> &'a str {
+    let has = |name: &str| !name.is_empty() && branches.iter().any(|b| b.as_str() == Some(name));
+    let origin_default = info["defaultBranch"].as_str().unwrap_or("");
+    if has(origin_default) {
+        return origin_default;
+    }
+    for candidate in ["main", "master"] {
+        if has(candidate) {
+            return candidate;
+        }
+    }
+    let current = info["currentBranch"].as_str().unwrap_or("");
+    if has(current) {
+        return current;
+    }
+    branches.first().and_then(Value::as_str).unwrap_or("")
 }
 
 fn default_upstream(remotes: &[String], branches: &[String], branch: &str) -> Option<String> {
@@ -1877,7 +1890,8 @@ mod tests {
             .contains(&json!("mirror/release/next")));
         let added = s.handle("choose", &[json!(subdir)]).unwrap();
         let mut settings = added["repo"].clone();
-        assert_eq!(settings["branch"], "feature/local");
+        assert_eq!(settings["branch"], "main");
+        settings["branch"] = json!("feature/local");
         settings["upstream"] = json!("mirror/release/next");
         let saved = s.handle("configure", &[settings]).unwrap();
         assert_eq!(saved["upstream"], "mirror/release/next");

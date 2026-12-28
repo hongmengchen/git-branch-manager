@@ -10,6 +10,7 @@ import { api, ipcMessage } from './api.js'
 import { Cleanup, TaskDock, TaskDrawer } from './cleanup.jsx'
 import { MultiCleanup } from './multi-cleanup.jsx'
 import { ReviewRequests } from './review-requests.jsx'
+import { getRepoSyncStatus, summarizeSyncStatuses } from './sync-status.js'
 const canSelectFile = file => !/[RCUD]/.test(file.status) && !['AA', 'DD'].includes(file.status)
 const pathKey = path => path.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase()
 function FilePreview({ viewer, mode }) {
@@ -108,7 +109,16 @@ function App() {
   const job = state.jobs?.[config.path] || {}
   const locked = job.running || job.busy
   const history = state.history.filter(item => item.repo === config.path)
-  const runningCount = Object.values(state.jobs || {}).filter(item => item.running).length
+  const repoStatuses = repos.map(repo => ({
+    path: repo.path,
+    status: getRepoSyncStatus(repo, state.jobs?.[repo.path], state.history),
+  }))
+  const statusByPath = Object.fromEntries(repoStatuses.map(item => [item.path, item.status]))
+  const sidebarSummary = summarizeSyncStatuses(
+    repos.filter(repo => state.jobs?.[repo.path]?.running || state.jobs?.[repo.path]?.busy || statusByPath[repo.path]?.tone === 'error' || statusByPath[repo.path]?.tone === 'warn')
+      .map(repo => statusByPath[repo.path])
+  )
+  const activeStatus = config.path ? statusByPath[config.path] : null
   useEffect(() => {
     const unsubscribe = api.onState(next => {
       setState(next)
@@ -272,16 +282,35 @@ function App() {
   const name = config.path ? config.path.split(/[\\/]/).filter(Boolean).pop() : ''
   return <div className="shell">
     <aside className="sidebar">
-      <div className="brand"><img className="brand-logo" src={brandIcon} alt=""/><span>Git 仓库</span>{window.desk?.previewImport && <button disabled={importing} onClick={()=>migrate(false)} title="从旧版导入关注仓库">导入</button>}<button className="add-repo" aria-label="添加仓库" title="添加仓库" onClick={() => choose()}><Plus size={18}/></button></div>
-      <div className="repo-filter"><Search size={15}/><input type="search" className="repo-search" aria-label="搜索仓库" placeholder="搜索仓库" value={query} onChange={e=>setQuery(e.target.value)}/></div>
-      <div className="nav-title"><span>本地仓库</span><span>{matchingRepos.length}</span></div>
-      <nav className="repo-nav" aria-label="仓库列表">
-        {matchingRepos.map(repo => <button key={repo.path} className={'repo-tab' + (repo.path === config.path ? ' selected' : '')} aria-current={repo.path === config.path ? 'page' : undefined} title={repo.path} onClick={() => selectRepo(repo)}><RepoLogo logo={logos[repo.path]}/><span>{repo.path.split(/[\\/]/).filter(Boolean).pop()}</span><i className={state.jobs?.[repo.path]?.running ? 'dot active' : 'dot'} aria-label={state.jobs?.[repo.path]?.running ? '运行中' : '未启动'}/></button>)}
-        {!matchingRepos.length && <div className="nav-empty">{query ? "没有匹配的仓库" : "尚未添加仓库"}</div>}
+      <div className="brand"><img className="brand-logo" src={brandIcon} alt=""/><span>主工作区</span>{window.desk?.previewImport && <button disabled={importing} onClick={()=>migrate(false)} title="从旧版导入主工作区">导入</button>}<button className="add-repo" aria-label="添加主工作区" title="添加主工作区" onClick={() => choose()}><Plus size={18}/></button></div>
+      <div className="repo-filter"><Search size={15}/><input type="search" className="repo-search" aria-label="搜索主工作区" placeholder="搜索主工作区" value={query} onChange={e=>setQuery(e.target.value)}/></div>
+      <div className="nav-title"><span>已绑定工作区</span><span>{matchingRepos.length}</span></div>
+      <nav className="repo-nav" aria-label="主工作区列表">
+        {matchingRepos.map(repo => {
+          const st = statusByPath[repo.path] || getRepoSyncStatus(repo, state.jobs?.[repo.path], state.history)
+          const repoName = repo.path.split(/[\\/]/).filter(Boolean).pop()
+          const tooltip = [repo.path, `${st.branch || '未选分支'} · ${st.label}`, st.detail, st.stamp ? `更新于 ${st.stamp}` : ''].filter(Boolean).join('\n')
+          return <button key={repo.path} className={'repo-tab' + (repo.path === config.path ? ' selected' : '')} aria-current={repo.path === config.path ? 'page' : undefined} title={tooltip} onClick={() => selectRepo(repo)}>
+            <RepoLogo logo={logos[repo.path]}/>
+            <span className="repo-tab-body">
+              <span className="repo-tab-top">
+                <strong className="repo-tab-name">{repoName}</strong>
+                {st.tone === 'busy'
+                  ? <RefreshCw size={12} className="status-spin" aria-label={st.label}/>
+                  : <i className={'status-dot ' + st.tone} aria-label={st.label}/>}
+              </span>
+              <span className={'repo-tab-meta ' + st.tone}>
+                <span>{st.branch ? `${st.branch} · ${st.short}` : st.short}</span>
+                {st.stamp && st.tone !== 'idle' && <time>{st.stamp}</time>}
+              </span>
+            </span>
+          </button>
+        })}
+        {!matchingRepos.length && <div className="nav-empty">{query ? "没有匹配的主工作区" : "尚未添加主工作区"}</div>}
       </nav>
 
       <TaskDock tasks={tasks} open={setTaskId}/>
-      <div className="sidebar-bottom"><div className="side-status"><span className={runningCount ? 'dot active' : 'dot'}/>{runningCount ? `${runningCount} 个仓库同步中` : '定时同步已停止'}</div><div className="side-caption">关闭窗口后继续在托盘运行</div></div>
+      <div className="sidebar-bottom"><div className="side-status"><span className={'status-dot ' + sidebarSummary.tone}/>{sidebarSummary.text}</div><div className="side-caption">关闭窗口后继续在托盘运行</div></div>
     </aside>
     <main>
       {migration && <dialog open aria-label="导入旧版仓库" style={{zIndex:20,maxWidth:"80%",color:"inherit",background:"var(--panel, Canvas)"}}><h3>旧版仓库</h3>{migration.message || <><p>仅补充以下仓库。同步与清理保持关闭。</p><ul style={{maxHeight:"40vh",overflow:"auto"}}>{migration.paths.map(p=><li key={p}>{p}</li>)}</ul><button className="primary" disabled={importing} onClick={()=>migrate(true)}>确认导入</button></>} <button disabled={importing} onClick={()=>setMigration(null)}>关闭</button></dialog>}
@@ -294,9 +323,9 @@ function App() {
         {error && <div role="alert" className="error">{error}</div>}
       </div> : !config.path ? <div className="welcome">
         <img src={brandIcon} width="48" height="48" alt=""/>
-        <h1>{repos.length ? '选择一个仓库' : '添加第一个 Git 仓库'}</h1>
-        <p>{repos.length ? '从左侧选择仓库，查看分支与工作区变更。' : '选择本地项目，查看分支、检查变更或设置定时同步。'}</p>
-        <button className="primary" onClick={() => choose()}><Plus size={16}/>添加本地仓库</button>
+        <h1>{repos.length ? '选择一个主工作区' : '绑定第一个主工作区'}</h1>
+        <p>{repos.length ? '从左侧选择主工作区，查看分支与工作区变更。' : '选择本地 Git 项目作为主工作区，默认跟随主分支同步，也可查看全部工作树与远端分支。'}</p>
+        <button className="primary" onClick={() => choose()}><Plus size={16}/>添加主工作区</button>
         <button className="secondary" onClick={()=>setMultiCleanup(true)}>跨仓库清理审查</button>
         {error && <div role="alert" className="error">{error}</div>}
       </div> : <>
@@ -305,19 +334,19 @@ function App() {
       <div className={'content-scroll' + (page === 'branches' && config.path ? ' branch-content-scroll' : '')}><div className={'content' + (page === 'branches' && config.path ? ' branch-content' : '')}>
         {page !== 'branches' || !config.path ? <>
         {page==='requests' && config.path && <ReviewRequests key={config.path} folder={config.path}/>}
-        {page==='sync' && <section className="panel repository"><div className="section-top"><h2>同步设置</h2><span className={'pill ' + (job.running ? 'on' : '')}><span className="dot"/>{job.running ? '运行中' : '未启动'}</span></div>
-          <label>当前仓库</label><div className="repo-select"><div className="folder-icon"><RepoLogo logo={logos[config.path]} size={21}/></div><div className="repo-text"><strong>{name || '添加一个本地仓库'}</strong><span title={config.path}>{config.path || '从左侧添加 Git 仓库'}</span></div>{config.path && <button className="secondary" disabled={locked} onClick={remove}>移除</button>}</div>
+        {page==='sync' && <section className="panel repository"><div className="section-top"><h2>主工作区同步</h2><span className={'pill ' + (activeStatus?.tone || (job.running ? 'ok' : 'idle'))}><span className={'status-dot ' + (activeStatus?.tone || (job.running ? 'ok' : 'idle'))}/>{activeStatus ? activeStatus.label : (job.running ? '运行中' : '未启动')}</span></div>
+          <label>主工作区</label><div className="repo-select"><div className="folder-icon"><RepoLogo logo={logos[config.path]} size={21}/></div><div className="repo-text"><strong>{name || '绑定一个主工作区'}</strong><span title={config.path}>{config.path || '从左侧添加本地 Git 项目作为主工作区'}</span></div>{config.path && <button className="secondary" disabled={locked} onClick={remove}>移除</button>}</div>
           <div className="repo-logo-actions"><button type="button" onClick={chooseLogo}>选择 Logo</button>{config.logoPath&&<button type="button" onClick={resetLogo}>恢复自动识别</button>}<span>{logos[config.path]?.customUnavailable?'自定义 Logo 不可用，已尝试自动识别':logos[config.path]?.source==='custom'?'自定义 Logo':logos[config.path]?.source==='auto'?'已自动识别 Logo':'未找到 Logo，使用默认图标'}</span></div>
-          {repoInfo && <p className="checkout-branch">当前检出 <strong>{repoInfo.currentBranch || '分离 HEAD'}</strong></p>}
+          {repoInfo && <p className="checkout-branch">主工作区当前检出 <strong>{repoInfo.currentBranch || '分离 HEAD'}</strong></p>}
           <div className="fields">
-            <div><label htmlFor="branch">同步本地分支</label><div className="select-wrap"><GitBranch size={16}/>
+            <div><label htmlFor="branch">主工作区分支</label><div className="select-wrap"><GitBranch size={16}/>
               <select id="branch" disabled={!repoInfo || locked || configSaving} value={config.branch} onChange={e => save({...config, branch:e.target.value, upstream:''})}>
-                {!branches.includes(config.branch) && <option value={config.branch}>{config.branch || '请选择本地分支'}</option>}
+                {!branches.includes(config.branch) && <option value={config.branch}>{config.branch || '请选择主分支'}</option>}
                 {branches.map(branch => <option key={branch} value={branch}>{branch}</option>)}
               </select><ChevronDown size={15}/></div></div>
-            <div><label htmlFor="upstream">同步上游分支</label><div className="select-wrap"><Cloud size={16}/>
+            <div><label htmlFor="upstream">同步远端分支</label><div className="select-wrap"><Cloud size={16}/>
               <select id="upstream" disabled={!repoInfo || locked || configSaving} value={config.upstream || ''} onChange={e => save({...config, upstream:e.target.value})}>
-                <option value="">{!repoInfo ? '正在读取分支…' : automaticUpstream ? `${automaticUpstream}（自动）` : '自动 · 无可用同名分支'}</option>
+                <option value="">{!repoInfo ? '正在读取分支…' : automaticUpstream ? `${automaticUpstream}（默认主分支/同名）` : '自动 · 无可用同名分支'}</option>
                 {config.upstream && !remoteBranches.includes(config.upstream) && <option value={config.upstream}>{config.upstream}（本地未缓存）</option>}
                 {remoteBranches.map(branch => <option key={branch} value={branch}>{branch}</option>)}
               </select><ChevronDown size={15}/></div></div>
@@ -337,7 +366,7 @@ function App() {
           <p className="branches-note">远程分支以本地最近一次获取为准；索引每 15 分钟后台更新。{branchUpdatedAt && ` 更新于 ${new Date(branchUpdatedAt).toLocaleString('zh-CN', {hour12:false})}`}{branchLoading && branchData && ' · 正在后台更新…'}</p>
           <div className="branch-tools"><div className="branch-filters" aria-label="分支类型">{[['all','全部'],['local','本地'],['remote','远程']].map(([key, text]) => <button key={key} aria-pressed={branchFilter === key} onClick={() => setBranchFilter(key)}>{text}{branchData && <span>{key === 'all' ? branchData.branches.length : branchData.branches.filter(b => key === 'local' ? b.local : b.remotes.length).length}</span>}</button>)}</div><div className="branch-search"><Search size={15}/><input aria-label="搜索分支" placeholder="搜索分支" value={branchSearch} onChange={e => setBranchSearch(e.target.value)}/></div></div>
           {branchError && <div className="branch-message error" role="alert">{branchError}</div>}
-          {!branchData && branchLoading ? <div className="branch-message">正在建立分支索引…</div> : branchData && <>{!branchData.baseExists && <div className="branch-warning"><AlertCircle size={16}/>基准分支不存在，请重新选择对比基准。</div>}<div className="branch-list"><div className="branch-list-head"><span>分支 / 位置</span><span>领先</span><span>落后</span></div>{visibleBranches.map(b => <div className="branch-group" key={b.name}><div className="branch-group-title"><GitBranch size={16}/>{b.remotes.length ? <button className="branch-link" title="在浏览器打开远程分支" onClick={() => openBranch((b.remotes.find(r => r.remote === 'origin') || b.remotes[0]).remote, b.name)}>{b.name}<ExternalLink size={13}/></button> : <strong title={b.name}>{b.name}</strong>}{b.local?.current && <span className="branch-tag">当前</span>}{b.local && b.name === branchData.base && <span className="branch-tag base">基准</span>}{association('branch:'+b.name)}{b.local?.worktree && <OpenProject compact repo={config.path} folder={b.local.worktree} onError={setOpenError}/>}<span className="branch-created" title="来自本地 Git reflog 的创建记录；记录可能过期，且不代表远程分支的创建时间。">{b.local?.createdAt ? `本地创建 ${new Date(b.local.createdAt).toLocaleString()}` : '创建时间未知'}</span></div>{[...(b.local ? [b.local] : []), ...b.remotes].map(ref => <div key={ref.ref} className="branch-ref"><div className="branch-ref-info"><span className="branch-ref-label">{ref.type === 'local' ? <HardDrive size={14}/> : <Cloud size={14}/>}<span title={ref.type === 'local' ? '本地' : ref.remote}>{ref.type === 'local' ? '本地' : `远程 · ${ref.remote}`}</span></span>{ref.type === 'remote' && <button className="branch-open" aria-label={`在浏览器打开 ${ref.remote}/${b.name}`} title={`在浏览器打开 ${ref.remote}/${b.name}`} onClick={() => openBranch(ref.remote, b.name)}><ExternalLink size={13}/></button>}{ref.localComparison && <small>{ref.localComparison.error || `本地相对 ${ref.remote}：领先 ${ref.localComparison.ahead} · 落后 ${ref.localComparison.behind}`}</small>}</div>{ref.comparison.error ? <span className="branch-unavailable">{ref.comparison.error}</span> : <><span className="branch-count" aria-label={`相对基准领先 ${ref.comparison.ahead} 个提交`}><ArrowUp size={13}/>{ref.comparison.ahead}</span><span className="branch-count" aria-label={`相对基准落后 ${ref.comparison.behind} 个提交`}><ArrowDown size={13}/>{ref.comparison.behind}</span></>}</div>)}</div>)}</div>{!visibleBranches.length && <div className="branch-message">{branchData.branches.length ? '没有找到匹配的分支' : '暂无分支'}</div>}</>}
+          {!branchData && branchLoading ? <div className="branch-message">正在建立分支索引…</div> : branchData && <>{!branchData.baseExists && <div className="branch-warning"><AlertCircle size={16}/>基准分支不存在，请重新选择对比基准。</div>}<div className="branch-list"><div className="branch-list-head"><span>分支 / 位置</span><span>领先</span><span>落后</span></div>{visibleBranches.map(b => <div className="branch-group" key={b.name}><div className="branch-group-title"><GitBranch size={16}/>{b.remotes.length ? <button className="branch-link" title="在浏览器打开远程分支" onClick={() => openBranch((b.remotes.find(r => r.remote === 'origin') || b.remotes[0]).remote, b.name)}>{b.name}<ExternalLink size={13}/></button> : <strong title={b.name}>{b.name}</strong>}{b.local?.current && <span className="branch-tag">当前</span>}{b.local && b.name === branchData.base && <span className="branch-tag base">基准</span>}{b.local?.worktree && pathKey(b.local.worktree) === pathKey(config.path) && <span className="branch-tag">主工作区</span>}{association('branch:'+b.name)}{b.local?.worktree && <OpenProject compact repo={config.path} folder={b.local.worktree} onError={setOpenError}/>}<span className="branch-created" title="来自本地 Git reflog 的创建记录；记录可能过期，且不代表远程分支的创建时间。">{b.local?.createdAt ? `本地创建 ${new Date(b.local.createdAt).toLocaleString()}` : '创建时间未知'}</span></div>{[...(b.local ? [b.local] : []), ...b.remotes].map(ref => <div key={ref.ref} className="branch-ref"><div className="branch-ref-info"><span className="branch-ref-label">{ref.type === 'local' ? <HardDrive size={14}/> : <Cloud size={14}/>}<span title={ref.type === 'local' ? '本地' : ref.remote}>{ref.type === 'local' ? '本地' : `远程 · ${ref.remote}`}</span></span>{ref.type === 'remote' && <button className="branch-open" aria-label={`在浏览器打开 ${ref.remote}/${b.name}`} title={`在浏览器打开 ${ref.remote}/${b.name}`} onClick={() => openBranch(ref.remote, b.name)}><ExternalLink size={13}/></button>}{ref.localComparison && <small>{ref.localComparison.error || `本地相对 ${ref.remote}：领先 ${ref.localComparison.ahead} · 落后 ${ref.localComparison.behind}`}</small>}</div>{ref.comparison.error ? <span className="branch-unavailable">{ref.comparison.error}</span> : <><span className="branch-count" aria-label={`相对基准领先 ${ref.comparison.ahead} 个提交`}><ArrowUp size={13}/>{ref.comparison.ahead}</span><span className="branch-count" aria-label={`相对基准落后 ${ref.comparison.behind} 个提交`}><ArrowDown size={13}/>{ref.comparison.behind}</span></>}</div>)}</div>)}</div>{!visibleBranches.length && <div className="branch-message">{branchData.branches.length ? '没有找到匹配的分支' : '暂无分支'}</div>}</>}
         </div><Cleanup association={association} onStart={setTaskId} key={config.path} repo={config} job={job} visible={cleanupVisible} onChange={saved => { setConfig(saved); setRepos(items => items.map(item => item.path === saved.path ? saved : item)) }}/></section>}
       </div></div>
       </>}

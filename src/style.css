@@ -6,14 +6,29 @@
 .brand-icon{width:37px;height:37px;border-radius:10px;background:var(--accent);display:grid;place-items:center;color:white}
 .brand small{display:block;color:var(--muted);font-size:11px;font-weight:400;margin-top:3px}
 
-.repo-nav{min-height:0;overflow-y:auto;overflow-x:hidden}
-.repo-tab{width:100%;height:38px;display:flex;align-items:center;gap:10px;padding:0 10px;border:1px solid transparent;border-radius:7px;background:transparent;color:var(--muted);text-align:left;font-size:13px}
-.repo-tab:hover{background:var(--raised);color:var(--accent)}
-
+.repo-nav{min-height:0;overflow-y:auto;overflow-x:hidden;display:flex;flex-direction:column;gap:2px}
+.repo-tab{width:100%;min-height:48px;display:flex;align-items:center;gap:10px;padding:7px 10px;border:0;border-radius:7px;background:transparent;color:var(--muted);text-align:left;font-size:13px}
+.repo-tab:hover{background:color-mix(in srgb,var(--ink) 4%,transparent);color:var(--ink)}
 .repo-tab svg{flex:none}
-.repo-logo{width:17px;height:17px;object-fit:contain;flex:none;border-radius:3px}
-.repo-tab span{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.repo-tab .dot{width:6px;height:6px}
+.repo-logo{width:18px;height:18px;object-fit:contain;flex:none;border-radius:4px}
+.repo-tab-body{min-width:0;flex:1;display:flex;flex-direction:column;gap:2px}
+.repo-tab-top{min-width:0;display:flex;align-items:center;gap:8px}
+.repo-tab-name{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:500;color:var(--ink)}
+.repo-tab.selected .repo-tab-name{font-weight:600}
+.repo-tab-meta{min-width:0;display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11px;line-height:1.3;color:var(--muted);font-variant-numeric:tabular-nums}
+.repo-tab-meta>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.repo-tab-meta time{flex:none;opacity:.78;font-size:10.5px}
+.repo-tab-meta.error{color:var(--warn)}
+.repo-tab-meta.warn{color:var(--gold)}
+.repo-tab-meta.ok{color:var(--ok)}
+.repo-tab-meta.busy{color:var(--accent)}
+.status-dot{display:inline-block;width:7px;height:7px;border-radius:50%;flex:none;background:transparent;border:1.5px solid var(--muted)}
+.status-dot.ok{background:var(--ok);border-color:var(--ok)}
+.status-dot.warn{background:var(--gold);border-color:var(--gold)}
+.status-dot.error{background:var(--warn);border-color:var(--warn)}
+.status-dot.pending,.status-dot.busy{background:var(--accent);border-color:var(--accent)}
+.status-dot.idle{background:transparent;border-color:color-mix(in srgb,var(--muted) 75%,transparent)}
+.status-spin{color:var(--accent);animation:spin 1s linear infinite;flex:none}
 .nav-empty{padding:8px 10px;color:var(--muted);font-size:12px}
 
 
@@ -42,8 +57,11 @@
 
 .section-top,.activity-heading{display:flex;justify-content:space-between;align-items:flex-start}
 .section-top{margin-bottom:25px}h2{font-size:15px;margin:0 0 6px;font-weight:650}
-.pill{display:flex;align-items:center;gap:7px;border:1px solid var(--line);border-radius:20px;padding:5px 9px;color:var(--muted);font-size:11px}
-.pill.on{color:var(--accent);background:var(--tint);border-color:var(--tint)}label{font-size:12px;font-weight:600;color:var(--ink);display:block;margin-bottom:9px}
+.pill{display:flex;align-items:center;gap:7px;border:1px solid var(--line);border-radius:20px;padding:5px 10px;color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums}
+.pill.ok,.pill.on{color:var(--ok);background:color-mix(in srgb,var(--ok) 12%,transparent);border-color:color-mix(in srgb,var(--ok) 30%,transparent)}
+.pill.warn{color:var(--gold);background:color-mix(in srgb,var(--gold) 12%,transparent);border-color:color-mix(in srgb,var(--gold) 30%,transparent)}
+.pill.error{color:var(--warn);background:color-mix(in srgb,var(--warn) 12%,transparent);border-color:color-mix(in srgb,var(--warn) 30%,transparent)}
+.pill.busy,.pill.pending{color:var(--accent);background:var(--tint);border-color:color-mix(in srgb,var(--accent) 30%,transparent)}label{font-size:12px;font-weight:600;color:var(--ink);display:block;margin-bottom:9px}
 .repo-select{height:72px;border:1px solid var(--line);border-radius:8px;background:var(--panel);display:flex;align-items:center;padding:12px;gap:12px}
 .folder-icon{width:38px;height:38px;border-radius:8px;background:var(--tint);color:var(--accent);display:grid;place-items:center;flex:none}
 .folder-icon .repo-logo{width:30px;height:30px;border-radius:5px}
