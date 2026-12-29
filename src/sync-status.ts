@@ -1,11 +1,12 @@
+import type { History, Job, Repository } from '../v2/api/client.ts'
 const NON_SYNC_PREFIXES = ['分支清理完成', '已将 ', '已切换', '已移除']
 
-function isSyncMessage(message) {
+function isSyncMessage(message?: string) {
   if (!message || typeof message !== 'string') return false
-  return !NON_SYNC_PREFIXES.some(prefix => message.startsWith(prefix))
+  return !NON_SYNC_PREFIXES.some((prefix) => message.startsWith(prefix))
 }
 
-function formatShortTime(timestamp) {
+function formatShortTime(timestamp?: number) {
   if (!timestamp || !Number.isFinite(timestamp)) return ''
   return new Date(timestamp).toLocaleTimeString('zh-CN', {
     hour: '2-digit',
@@ -14,16 +15,16 @@ function formatShortTime(timestamp) {
   })
 }
 
-export function getLatestSyncEntry(history, repoPath) {
+export function getLatestSyncEntry(history: History[], repoPath: string) {
   if (!Array.isArray(history)) return null
-  return history.find(item => item?.repo === repoPath && isSyncMessage(item?.message)) || null
+  return history.find((item) => item?.repo === repoPath && isSyncMessage(item?.message)) || null
 }
 
 /**
  * Derive a semantic, human-readable sync status for a sidebar workspace item.
  * tones: 'busy' | 'error' | 'warn' | 'ok' | 'pending' | 'idle'
  */
-export function getRepoSyncStatus(repo, job = {}, history = [], now = Date.now()) {
+export function getRepoSyncStatus(repo: Repository, job: Job = {}, history: History[] = [], now = Date.now()) {
   const branch = repo?.branch || ''
   const latest = getLatestSyncEntry(history, repo?.path)
   const msg = latest?.message || ''
@@ -42,7 +43,7 @@ export function getRepoSyncStatus(repo, job = {}, history = [], now = Date.now()
 
   if ((job.failures && job.failures > 0) || msg.includes('失败')) {
     const backingOff = Boolean(job.nextRetryAt && job.nextRetryAt > now)
-    const retryMins = backingOff ? Math.max(1, Math.ceil((job.nextRetryAt - now) / 60_000)) : 0
+    const retryMins = backingOff ? Math.max(1, Math.ceil(((job.nextRetryAt ?? now) - now) / 60_000)) : 0
     return {
       tone: 'error',
       label: backingOff ? `失败 · ${retryMins}m 后重试` : '同步失败',
@@ -135,7 +136,7 @@ export function getRepoSyncStatus(repo, job = {}, history = [], now = Date.now()
   }
 }
 
-export function summarizeSyncStatuses(statuses) {
+export function summarizeSyncStatuses(statuses: ReturnType<typeof getRepoSyncStatus>[]) {
   let error = 0
   let warn = 0
   let busy = 0

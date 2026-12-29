@@ -8,7 +8,7 @@ bundled/
 
 shell/
 
-# Emitted by npm run build:runtime from pinned Harness Core and desktop/*.cts
+# Emitted by pnpm run build:runtime from pinned Harness Core and desktop/*.cts
 /runtime/worker.cjs
 /runtime/service.cjs
 /runtime/tray-status.cjs

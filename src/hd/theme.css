@@ -1,0 +1,31 @@
+:root{
+  color-scheme:light dark;
+  --base:light-dark(#fff,#202020);
+  --panel:light-dark(#f7f7f5,#191919);
+  --raised:light-dark(#efefec,#30302f);
+  --line:light-dark(#e7e7e3,#393938);
+  --ink:light-dark(#242422,#f0efeb);
+  --muted:light-dark(#6a6965,#aeada8);
+  --accent:light-dark(#5145b6,#b6afff);
+  --tint:light-dark(#edebfa,#35314b);
+  --solid:light-dark(#262625,#ededeb);
+  --on-solid:light-dark(#fff,#1c1c1b);
+  --warn:light-dark(#a13729,#ffada1);
+  --warn-bg:light-dark(#fff1ec,#452c28);
+  --gold:light-dark(#946015,#efbf78);
+  --ok:light-dark(#16705b,#78d6ba);
+  font:14px/1.5 'Segoe UI Variable Text','Segoe UI','Microsoft YaHei UI',sans-serif;
+  font-variant-numeric:tabular-nums;
+  color:var(--ink);background:var(--base);
+  text-rendering:optimizeLegibility
+}
+*{box-sizing:border-box;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--muted) 32%,transparent) transparent}
+button,input,select{color:inherit;font:inherit}
+button,select{cursor:pointer}
+button:disabled{cursor:default;opacity:.55}
+button:focus-visible,input:focus-visible,select:focus-visible,[role=separator]:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+h1,h2,h3,strong{font-weight:600}
+@media(prefers-reduced-motion:no-preference){
+ button{transition:background-color .13s ease,color .13s ease,border-color .13s ease}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}

@@ -7,21 +7,22 @@
   "license": "MIT",
   "main": "runtime/main.cjs",
   "scripts": {
-    "dev": "npm run build && electron .",
-    "build": "npm run plugin && npm run shell",
+    "dev": "pnpm run build && electron .",
+    "build": "pnpm run plugin && pnpm run shell",
     "start": "electron .",
-    "dist": "npm run build && electron-builder --win nsis --x64 --publish never",
-    "test": "npm run test:node && powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./test-sync.ps1",
-    "test:node": "node --test electron/*.test.cjs",
+    "dist": "pnpm run build && electron-builder --win nsis --x64 --publish never",
+    "test": "pnpm run test:node && powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./test-sync.ps1",
+    "test:node": "node --test --test-concurrency=2 electron/*.test.cjs src/*.test.mjs",
     "plugin": "vite build && node runtime/package-plugin.cjs",
     "smoke": "electron . --smoke",
     "test:ui": "electron scripts/check-cleanup.cjs && electron scripts/check-repo-logo.cjs",
     "shell": "vite build runtime --base ./ --outDir ../shell --emptyOutDir",
-    "build:runtime": "node node_modules/@hongmengchen/harness-core/build.cjs && npm run typecheck",
-    "pretest:node": "npm run build:runtime",
-    "preplugin": "npm run build:runtime",
-    "prestart": "npm run build:runtime",
-    "typecheck": "tsc -p tsconfig.json"
+    "build:runtime": "node node_modules/@hongmengchen/harness-core/build.cjs && pnpm run typecheck",
+    "pretest:node": "pnpm run build:runtime",
+    "preplugin": "pnpm run build:runtime",
+    "prestart": "pnpm run build:runtime",
+    "typecheck": "tsc -p tsconfig.json",
+    "plugin:v2": "pnpm run typecheck && vite build"
   },
   "dependencies": {
     "@monaco-editor/react": "^4.7.0",
@@ -33,17 +34,27 @@
     "pdfjs-dist": "^6.5.438",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "semver": "7.8.6"
+    "semver": "7.8.6",
+    "@tanstack/react-query": "5.109.0",
+    "@tanstack/react-virtual": "3.15.4",
+    "radix-ui": "1.10.1",
+    "class-variance-authority": "0.7.1",
+    "clsx": "2.1.1",
+    "tailwind-merge": "3.7.3"
   },
   "devDependencies": {
     "@hongmengchen/harness-core": "github:hongmengchen/harness-core#e57158b3425429dea6d5b87e38ddedb8934605ff",
     "@types/node": "24.10.1",
     "@types/react": "19.2.7",
-    "@vitejs/plugin-react": "^4.3.4",
+    "@vitejs/plugin-react": "^5.1.0",
     "electron": "^45.7.0",
     "electron-builder": "^26.0.12",
     "typescript": "5.9.3",
-    "vite": "^6.1.0"
+    "vite": "^7.3.0",
+    "@tailwindcss/vite": "4.3.5",
+    "tailwindcss": "4.3.5",
+    "@types/react-dom": "^19.2.0",
+    "esbuild": "0.28.2"
   },
   "build": {
     "appId": "com.hongmengchen.gitbranchmanager",
@@ -83,11 +94,5 @@
       }
     ]
   },
-  "overrides": {
-    "dompurify": "^3.5.1",
-    "@electron/asar": "4.3.4",
-    "minimatch@>=7 <11.0.8": "11.0.13",
-    "tar": "8.1.8",
-    "semver@>=7 <7.8.6": "7.8.6"
-  }
+  "packageManager": "pnpm@11.27.0"
 }

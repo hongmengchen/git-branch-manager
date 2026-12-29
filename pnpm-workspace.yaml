@@ -1,0 +1,14 @@
+nodeLinker: hoisted
+allowBuilds:
+  electron: true
+  esbuild: true
+  node-pty: true
+overrides:
+  "dompurify": "^3.5.1"
+  "@electron/asar": "4.3.4"
+  "minimatch@>=7 <11.0.8": "11.0.13"
+  "tar": "8.1.8"
+  "semver@>=7 <7.8.6": "7.8.6"
+minimumReleaseAgeExclude:
+  - '@tanstack/query-core@5.109.0'
+  - '@tanstack/react-query@5.109.0'

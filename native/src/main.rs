@@ -194,6 +194,22 @@ impl Service {
             .unwrap_or_default()
             .as_millis() as u64
     }
+    fn task_summaries(&self) -> Vec<Value> {
+        let mut tasks: Vec<_> = self.tasks.values().collect();
+        tasks.sort_by_key(|task| std::cmp::Reverse(task["startedAt"].as_u64()));
+        tasks.into_iter().take(100).map(|task| {
+            let remote = task["items"].as_array().is_some_and(|items| {
+                items.iter().any(|item| item["scope"] == "remote")
+            });
+            json!({
+                "id": task["id"], "repo": task["repo"],
+                "started": task["startedAt"], "ended": task["endedAt"],
+                "processed": task["total"], "total": task["total"],
+                "done": task["succeeded"], "failed": task["failed"],
+                "skipped": 0, "remote": remote
+            })
+        }).collect()
+    }
     fn state_payload(&self) -> Value {
         let mut jobs = serde_json::Map::new();
         for r in &self.settings.repos {
@@ -214,6 +230,7 @@ impl Service {
             "repos": self.settings.repos,
             "history": self.store.history,
             "jobs": jobs,
+            "tasks": self.task_summaries(),
         })
     }
     fn push_history(&mut self, repo: &str, message: impl Into<String>) {
@@ -587,7 +604,7 @@ impl Service {
                     return Err("找不到该仓库。".into());
                 }
                 self.save()?;
-                Ok(json!(true))
+                Ok(json!({"repos": self.settings.repos}))
             }
             "git.import" => {
                 let rows = args
@@ -743,6 +760,7 @@ impl Service {
                     "items": items,
                 });
                 self.tasks.insert(task_id.clone(), task);
+                self.scans.remove(&repo.path);
                 self.push_history(
                     &repo.path,
                     format!("分支清理完成：成功 {ok_count} 项，失败 {fail_count} 项"),
@@ -1360,7 +1378,7 @@ fn chrono_like_now() -> String {
 fn cli() -> Result<()> {
     let a: Vec<String> = env::args().skip(1).collect();
     if a.iter().any(|x| x == "--version") {
-        println!("2.0.9");
+        println!("{}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     if a.iter().any(|x| x == "--help") {
@@ -1733,6 +1751,24 @@ mod tests {
     fn push_from_other(other: &Path, name: &str) {
         commit(other, name);
         git(other, &["push", "origin", "main"]);
+    }
+
+    #[test]
+    fn state_includes_progress_without_copying_the_full_log() {
+        let dir = temp_dir("task-summary");
+        let mut service = Service::open(dir.clone()).unwrap();
+        service.tasks.insert("test".into(), json!({
+            "id":"test","repo":"example","startedAt":11,"endedAt":20,
+            "succeeded":1,"failed":1,"total":2,
+            "items":[{"scope":"remote","message":"not a summary"}]
+        }));
+        let summary = &service.state_payload()["tasks"][0];
+        assert_eq!(summary["processed"], 2);
+        assert_eq!(summary["done"], 1);
+        assert_eq!(summary["ended"], 20);
+        assert_eq!(summary["remote"], true);
+        assert!(summary.get("items").is_none());
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
