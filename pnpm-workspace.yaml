@@ -1,6 +1,8 @@
 nodeLinker: hoisted
 allowBuilds:
   electron: true
+  # Legacy builds target NSIS and do not ship Squirrel's 7-Zip helper.
+  electron-winstaller: false
   esbuild: true
   node-pty: true
 overrides:
