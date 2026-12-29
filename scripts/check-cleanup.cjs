@@ -90,7 +90,9 @@ app.whenReady().then(async()=>{
  assert(await js("document.querySelector('.multi-cleanup footer button').disabled"),'remote choice is mandatory')
  await click('.multi-cleanup footer input')
  await click('.multi-cleanup footer button')
+ // initial() in this fixture still returns an empty task list after progress.
  await wait("document.querySelector('.task-drawer')?.innerText.includes('清理任务')")
+ await wait("document.querySelector('.task-drawer')?.innerText.includes('跨仓库清理')")
  assert.equal(batchExecuteArgs[1].scope,'both');assert.deepEqual(batchExecuteArgs[1].remotes,['origin']);assert.deepEqual(batchExecuteArgs[1].ids,['one'])
  await click('.task-title button:nth-of-type(1)')
  assert.deepEqual(copiedReport,['batch'])

@@ -260,10 +260,12 @@ function App() {
   const [branchBase, setBranchBase] = useState('')
   const [taskId, setTaskId] = useState<string | null>(null)
   const [tasks, setTasks] = useState<CleanupTask[]>([])
+  const progressRevision = useRef(0)
   const [journalWarning, setJournalWarning] = useState('')
   useEffect(
     () =>
       api.onProgress(({ items, warning }) => {
+        progressRevision.current++
         setTasks(items)
         setJournalWarning(warning)
       }),
@@ -306,11 +308,14 @@ function App() {
       )
     })
     const current = selection.current
+    const revision = progressRevision.current
     api
       .initial()
       .then((data) => {
-        setTasks(data.state.tasks || [])
-        setJournalWarning(data.state.journalWarning || '')
+        if (revision === progressRevision.current) {
+          setTasks(data.state.tasks || [])
+          setJournalWarning(data.state.journalWarning || '')
+        }
         setRepos(data.config.repos)
         setState(data.state)
         if (selection.current === current && data.config.repos.length) selectRepo(data.config.repos[0], null, true)
@@ -448,10 +453,21 @@ function App() {
   }
   function showCleanupTask(id: string) {
     setTaskId(id)
-    // Native jobs can finish before the webview receives its first progress event.
+    // A native job may finish before the first event. A stale initial()
+    // response must never erase progress received before or during this read.
+    const revision = progressRevision.current
     api
       .initial()
-      .then(({ state }) => applyBackendState(state))
+      .then(({ state }) => {
+        if (revision !== progressRevision.current) return
+        const latest = state.tasks?.find((task) => task.id === id)
+        if (!latest) return
+        setTasks((previous) => {
+          const active = previous.find((task) => task.id === id)
+          if (active && (active.ended || active.processed > latest.processed)) return previous
+          return [latest, ...previous.filter((task) => task.id !== id)]
+        })
+      })
       .catch((error) => setError(ipcMessage(error)))
   }
   async function runSync(path: string, manual = false) {
