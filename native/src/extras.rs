@@ -471,38 +471,10 @@ pub(crate) fn read_preview_file(full: &Path) -> Result<Option<Vec<u8>>, String> 
 }
 
 pub(crate) fn move_to_recycle_bin(full: &Path) -> Result<(), String> {
-    if !full.exists() {
-        return Err("文件不存在或已被移除。".into());
-    }
     #[cfg(target_os = "windows")]
     {
-        let escaped = full.to_string_lossy().replace('\'', "''");
-        let script = if full.is_dir() {
-            format!(
-                "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory('{escaped}', 'OnlyErrorDialogs', 'SendToRecycleBin')"
-            )
-        } else {
-            format!(
-                "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile('{escaped}', 'OnlyErrorDialogs', 'SendToRecycleBin')"
-            )
-        };
-        let out = Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", &script])
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .map_err(|e| format!("无法调用回收站：{e}"))?;
-        if !out.status.success() {
-            let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            return Err(if msg.is_empty() {
-                "移入回收站失败。".into()
-            } else {
-                msg
-            });
-        }
-        return Ok(());
+        // RecycleItem refuses permanent deletion and handles Windows verbatim paths.
+        trash::delete(full).map_err(|e| format!("无法移入回收站：{e}"))
     }
     #[cfg(not(target_os = "windows"))]
     {

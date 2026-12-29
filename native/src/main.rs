@@ -1,4 +1,5 @@
 mod branches;
+mod changes;
 mod cleanup;
 mod extras;
 
@@ -31,6 +32,8 @@ struct Repo {
     minutes: u32,
     #[serde(default)]
     enabled: bool,
+    #[serde(default, rename = "allowDirtySync", skip_serializing_if = "std::ops::Not::not")]
+    allow_dirty_sync: bool,
     #[serde(default, rename = "cleanupEnabled")]
     cleanup_enabled: bool,
     #[serde(default, rename = "logoPath")]
@@ -326,6 +329,9 @@ impl Service {
             .stdin(Stdio::null())
             .stderr(Stdio::piped())
             .stdout(Stdio::piped());
+        if args.first() == Some(&"merge") {
+            c.env("LC_ALL", "C");
+        }
         let out = c.output().map_err(err)?;
         if !out.status.success() {
             let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -416,35 +422,6 @@ impl Service {
             .map(|r| r.branch.as_str())
             .unwrap_or("");
         branches::list_branches(&root, configured, base)
-    }
-    fn changes(&self, folder: &str) -> Result<Value> {
-        let root = self.root(folder)?;
-        let raw = self.command(
-            &root,
-            &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
-            true,
-        )?;
-        let text = String::from_utf8_lossy(&raw);
-        let parts: Vec<&str> = text.split('\0').collect();
-        let mut rows = Vec::new();
-        let mut i = 0;
-        while i < parts.len() && !parts[i].is_empty() {
-            let e = parts[i];
-            if e.len() < 4 {
-                break;
-            }
-            let status = &e[..2];
-            let name = &e[3..];
-            let original = if status.contains('R') || status.contains('C') {
-                i += 1;
-                parts.get(i).copied().unwrap_or(name)
-            } else {
-                name
-            };
-            rows.push(json!({"path":name,"original":original,"status":status}));
-            i += 1
-        }
-        Ok(Value::Array(rows))
     }
     fn worktrees(&self, folder: &str) -> Result<Value> {
         let root = self.root(folder)?;
@@ -540,6 +517,9 @@ impl Service {
                         .ok_or("请选择有效的远程分支。")?;
                     repo.upstream = upstream.into();
                 }
+                if let Some(value) = v.get("allowDirtySync") {
+                    repo.allow_dirty_sync = value.as_bool().ok_or("无冲突同步设置无效。")?;
+                }
                 if let Some(minutes) = v.get("minutes") {
                     repo.minutes = minutes
                         .as_u64()
@@ -550,7 +530,8 @@ impl Service {
                 if previous.enabled
                     && (previous.branch != repo.branch
                         || previous.upstream != repo.upstream
-                        || previous.minutes != repo.minutes)
+                        || previous.minutes != repo.minutes
+                        || previous.allow_dirty_sync != repo.allow_dirty_sync)
                 {
                     return Err("请先停止此仓库的同步。".into());
                 }
@@ -630,6 +611,7 @@ impl Service {
                         minutes: row.get("minutes").and_then(Value::as_u64).unwrap_or(15) as u32,
                         upstream: String::new(),
                         enabled: false,
+                        allow_dirty_sync: false,
                         cleanup_enabled: false,
                         logo_path: row
                             .get("logoPath")
@@ -1219,52 +1201,8 @@ impl Service {
                     Ok(json!({ "kind": "text", "original": original, "modified": modified }))
                 }
             }
-            "change-action" => {
-                let f = arg(args, 0)?;
-                let file = arg(args, 1)?;
-                let action = arg(args, 2)?;
-                let root = self.root(f)?;
-                match action {
-                    "unstage" => {
-                        self.command(&root, &["restore", "--staged", "--", file], false)?;
-                        Ok(json!(true))
-                    }
-                    "discard" => {
-                        self.command(&root, &["checkout", "--", file], false)?;
-                        Ok(json!(true))
-                    }
-                    "trash" => {
-                        let full = extras::ensure_inside_repo(&root, file)?;
-                        extras::move_to_recycle_bin(&full)?;
-                        Ok(json!(true))
-                    }
-                    _ => Err("不支持的变更操作。".into()),
-                }
-            }
-            "trash-batch" => {
-                let f = arg(args, 0)?;
-                let files = args
-                    .get(1)
-                    .and_then(Value::as_array)
-                    .ok_or("文件列表无效。")?;
-                let root = self.root(f)?;
-                let mut moved = Vec::new();
-                let mut failed = Vec::new();
-                for item in files {
-                    let Some(rel) = item.as_str() else { continue };
-                    let res = extras::ensure_inside_repo(&root, rel)
-                        .and_then(|full| extras::move_to_recycle_bin(&full));
-                    match res {
-                        Ok(()) => moved.push(rel.to_string()),
-                        Err(message) => failed.push(json!({ "file": rel, "message": message })),
-                    }
-                }
-                if !moved.is_empty() {
-                    self.push_history(&root, format!("已将 {} 个文件移入回收站。", moved.len()));
-                    let _ = self.save();
-                }
-                Ok(json!({ "moved": moved, "failed": failed }))
-            }
+            "change-action" => self.change_action(args, false),
+            "trash-batch" => self.change_action(args, true),
             "sync" | "terminal-sync" => {
                 let f = arg(args, 0)?;
                 // Scheduled runs (no `manual` flag) honour the failure backoff; user-triggered ones do not.
@@ -1298,8 +1236,8 @@ impl Service {
                     .map_err(|_| "已有另一个 Git 同步任务正在运行，请稍候。".to_string())?;
                 let result = self
                     .root(&repo.path)
-                    .and_then(|root| self.run_branch_sync(&root, &repo.branch, &repo.upstream));
-                let _ = lock_file.unlock();
+                    .and_then(|root| self.run_branch_sync(&root, &repo.branch, &repo.upstream, repo.allow_dirty_sync));
+                let _ = FileExt::unlock(&lock_file);
                 let now = Self::now_ms();
                 match result {
                     Ok(msg) => {
@@ -1461,7 +1399,13 @@ impl Service {
         let out = self.command(root, args, true)?;
         Ok(String::from_utf8_lossy(&out).trim().to_string())
     }
-    fn run_branch_sync(&self, root: &str, branch: &str, upstream: &str) -> Result<String> {
+    fn run_branch_sync(
+        &self,
+        root: &str,
+        branch: &str,
+        upstream: &str,
+        allow_dirty: bool,
+    ) -> Result<String> {
         let current = self.git_text(root, &["branch", "--show-current"])?;
         let on_target = current == branch;
         let local_ref = format!("refs/heads/{branch}");
@@ -1538,7 +1482,8 @@ impl Service {
             parts.first().copied().unwrap_or(0),
             parts.get(1).copied().unwrap_or(0),
         );
-        let dirty = on_target
+        let dirty = !allow_dirty
+            && on_target
             && behind > 0
             && ahead == 0
             && !self
@@ -1565,7 +1510,21 @@ impl Service {
                 if self.text(root, &["branch", "--show-current"])? != branch {
                     return Ok("已跳过：检查期间当前分支发生了变化。".into());
                 }
-                self.command(root, &["merge", "--ff-only", "--no-autostash", &remote_oid], false)?;
+                // Let Git check the index and working tree at the point of the fast-forward.
+                // Refuse to overwrite ignored files as well, even in a clean-looking tree.
+                if let Err(error) = self.command(
+                    root,
+                    &["merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", &remote_oid],
+                    false,
+                ) {
+                    if error.contains("would be overwritten by merge")
+                        || error.contains("would be removed by merge")
+                        || error.contains("unmerged files")
+                    {
+                        return Ok(format!("已跳过：落后 {behind} 个提交，本地变更与远端更新冲突，未自动合并。"));
+                    }
+                    return Err(error);
+                }
                 let after = self
                     .git_text(root, &["rev-parse", "--short", "HEAD"])
                     .unwrap_or_default();
@@ -1860,7 +1819,7 @@ mod tests {
         push_from_other(&other, "c.txt");
         let s = service("ff-svc");
         let root = work.to_str().unwrap();
-        let msg = s.run_branch_sync(root, "main", "").unwrap();
+        let msg = s.run_branch_sync(root, "main", "", false).unwrap();
         assert_eq!(msg, "已快进本地 main（未切换分支，2 个提交）");
         assert_eq!(git(&work, &["branch", "--show-current"]), "feat/x");
         assert_eq!(
@@ -1868,9 +1827,9 @@ mod tests {
             git(&work, &["rev-parse", "origin/main"])
         );
         assert!(!work.join("b.txt").exists(), "working tree must be untouched");
-        let again = s.run_branch_sync(root, "main", "").unwrap();
+        let again = s.run_branch_sync(root, "main", "", false).unwrap();
         assert!(again.starts_with("已是最新（main @ "), "{again}");
-        assert_eq!(again, s.run_branch_sync(root, "main", "").unwrap());
+        assert_eq!(again, s.run_branch_sync(root, "main", "", false).unwrap());
     }
 
     #[test]
@@ -1885,7 +1844,7 @@ mod tests {
         let s = service("nff-svc");
         let root = work.to_str().unwrap();
         let before = git(&work, &["rev-parse", "main"]);
-        let msg = s.run_branch_sync(root, "main", "").unwrap();
+        let msg = s.run_branch_sync(root, "main", "", false).unwrap();
         assert!(msg.contains("分叉") && msg.contains("未自动合并"), "{msg}");
         assert_eq!(git(&work, &["rev-parse", "main"]), before);
 
@@ -1896,7 +1855,7 @@ mod tests {
         git(&work2, &["worktree", "add", wt.to_str().unwrap(), "main"]);
         push_from_other(&other2, "n.txt");
         let before = git(&work2, &["rev-parse", "main"]);
-        let msg = s.run_branch_sync(work2.to_str().unwrap(), "main", "").unwrap();
+        let msg = s.run_branch_sync(work2.to_str().unwrap(), "main", "", false).unwrap();
         assert!(msg.contains("另一个工作树") && msg.contains("未自动合并"), "{msg}");
         assert_eq!(git(&work2, &["rev-parse", "main"]), before);
     }
@@ -1956,11 +1915,127 @@ mod tests {
     }
 
     #[test]
+    fn discard_restores_only_selected_worktree_paths_and_refuses_stale_actions() {
+        let work = temp_dir("discard");
+        git(&work, &["init", "-b", "main"]);
+        let name = "示例 [1].txt";
+        let other = "示例 1.txt";
+        fs::write(work.join(name), "first").unwrap();
+        fs::write(work.join(other), "first").unwrap();
+        commit(&work, "deleted.txt");
+        fs::write(work.join(name), "index").unwrap();
+        git(&work, &["--literal-pathspecs", "add", "--", name]);
+        fs::write(work.join(name), "second").unwrap();
+        fs::write(work.join(other), "keep").unwrap();
+        fs::remove_file(work.join("deleted.txt")).unwrap();
+        let mut s = service("discard-svc");
+        let folder = s.handle("choose", &[json!(work)]).unwrap()["repo"]["path"].clone();
+        let rows = s.handle("changes", &[folder.clone()]).unwrap();
+        let version = |file: &str| rows.as_array().unwrap().iter()
+            .find(|row| row["path"] == file).unwrap()["version"].clone();
+        let action = |file: &str, kind: &str| [folder.clone(), json!(file), json!(kind), version(name)];
+        assert!(s.handle("change-action", &action("../outside", "discard")).is_err());
+        assert!(s.handle("change-action", &action(name, "trash")).is_err());
+        s.handle("change-action", &action(name, "discard")).unwrap();
+        assert_eq!(fs::read_to_string(work.join(name)).unwrap(), "index");
+        assert_eq!(git(&work, &["show", &format!(":{name}")]), "index");
+        assert_eq!(fs::read_to_string(work.join(other)).unwrap(), "keep");
+        fs::write(work.join(other), "changed again").unwrap();
+        let batch = s.handle("trash-batch", &[folder.clone(), json!(["deleted.txt", other, name]),
+            json!([version("deleted.txt"), version(other), version(name)])]).unwrap();
+        assert_eq!(batch["moved"], json!(["deleted.txt"]));
+        assert_eq!(batch["failed"].as_array().unwrap().len(), 2);
+        assert_eq!(fs::read_to_string(work.join("deleted.txt")).unwrap(), "deleted.txt");
+        assert_eq!(fs::read_to_string(work.join(other)).unwrap(), "changed again");
+        assert_eq!(fs::read_to_string(work.join(name)).unwrap(), "index");
+        let fresh = s.handle("changes", &[folder.clone()]).unwrap();
+        let row = fresh.as_array().unwrap().iter().find(|row| row["path"] == name).unwrap();
+        s.handle("change-action", &[folder, json!(name), json!("unstage"), row["version"].clone()]).unwrap();
+        assert_eq!(git(&work, &["show", &format!(":{name}")]), "first");
+        assert_eq!(fs::read_to_string(work.join(name)).unwrap(), "index");
+        assert_eq!(s.store.history.len(), 3);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "uses the Windows Recycle Bin for a temporary file"]
+    fn recycle_untracked_windows_file() {
+        let work = temp_dir("recycle");
+        git(&work, &["init", "-b", "main"]);
+        commit(&work, "keep.txt");
+        let file = "回收站测试 ' [1].txt";
+        fs::write(work.join(file), "temporary test data").unwrap();
+        let mut s = service("recycle-svc");
+        let folder = s.handle("choose", &[json!(work)]).unwrap()["repo"]["path"].clone();
+        let row = s.handle("changes", &[folder.clone()]).unwrap()[0].clone();
+        assert_eq!(row["status"], "??");
+        s.handle("change-action", &[folder, json!(file), json!("trash"), row["version"].clone()]).unwrap();
+        assert!(!work.join(file).exists());
+        assert!(work.join("keep.txt").exists());
+    }
+
+    #[test]
+    fn dirty_sync_is_opt_in_and_preserves_both_layers() {
+        let (_, work, other) = fixture("dirty");
+        let mut s = service("dirty-svc");
+        let mut repo = s.handle("choose", &[json!(work)]).unwrap()["repo"].clone();
+        assert!(repo.get("allowDirtySync").is_none());
+        fs::write(work.join("a.txt"), "staged").unwrap();
+        git(&work, &["add", "a.txt"]);
+        fs::write(work.join("a.txt"), "working").unwrap();
+        fs::write(work.join("new.txt"), "mine").unwrap();
+        push_from_other(&other, "remote.txt");
+        let args = [repo["path"].clone()];
+        let skipped = s.handle("sync", &args).unwrap();
+        assert!(skipped["message"].as_str().unwrap().contains("未自动合并"));
+        assert!(!work.join("remote.txt").exists());
+        repo["allowDirtySync"] = json!(true);
+        s.handle("configure", &[repo]).unwrap();
+        let mut s = Service::open(s.dir.clone()).unwrap();
+        let result = s.handle("terminal-sync", &args).unwrap();
+        assert!(result["message"].as_str().unwrap().contains("已同步"), "{result}");
+        assert!(work.join("remote.txt").exists());
+        assert_eq!(git(&work, &["show", ":a.txt"]), "staged");
+        assert_eq!(fs::read_to_string(work.join("a.txt")).unwrap(), "working");
+        assert_eq!(fs::read_to_string(work.join("new.txt")).unwrap(), "mine");
+        assert_eq!(git(&work, &["stash", "list"]), "");
+    }
+
+    #[test]
+    fn conflicting_fast_forward_is_skipped_without_backoff_or_partial_writes() {
+        let (_, work, other) = fixture("overlap");
+        let mut s = service("overlap-svc");
+        let mut repo = s.handle("choose", &[json!(work)]).unwrap()["repo"].clone();
+        repo["allowDirtySync"] = json!(true);
+        let args = [repo["path"].clone()];
+        s.handle("configure", &[repo]).unwrap();
+        let head = git(&work, &["rev-parse", "HEAD"]);
+        fs::write(other.join("a.txt"), "upstream").unwrap();
+        push_from_other(&other, "incoming.txt");
+        for name in ["a.txt", "incoming.txt"] {
+            fs::write(work.join(name), "mine").unwrap();
+            let msg = s.handle("sync", &args).unwrap();
+            assert!(msg["message"].as_str().unwrap().contains("冲突"), "{msg}");
+            assert_eq!(git(&work, &["rev-parse", "HEAD"]), head);
+            assert_eq!(fs::read_to_string(work.join(name)).unwrap(), "mine");
+            if name == "a.txt" {
+                assert!(!work.join("incoming.txt").exists());
+                git(&work, &["restore", "--", name]);
+            }
+        }
+        fs::write(work.join(".git/info/exclude"), "incoming.txt\n").unwrap();
+        let msg = s.handle("sync", &args).unwrap();
+        assert!(msg["message"].as_str().unwrap().contains("冲突"), "{msg}");
+        assert_eq!(fs::read_to_string(work.join("incoming.txt")).unwrap(), "mine");
+        assert_eq!(git(&work, &["show", ":a.txt"]), "a.txt");
+    }
+
+    #[test]
     fn current_target_branch_still_fast_forwards_in_place() {
         let (_o, work, other) = fixture("cur");
         push_from_other(&other, "b.txt");
         let s = service("cur-svc");
-        let msg = s.run_branch_sync(work.to_str().unwrap(), "main", "").unwrap();
+        let msg = s.run_branch_sync(work.to_str().unwrap(), "main", "", false).unwrap();
         assert!(msg.starts_with("已同步 main（") && msg.contains("快进 1 个提交"), "{msg}");
         assert!(work.join("b.txt").exists());
     }

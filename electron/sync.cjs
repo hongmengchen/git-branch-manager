@@ -22,16 +22,16 @@ function defaultUpstream({ remotes, remoteBranches }, branch) {
   return remotes.length === 1 ? `${remotes[0]}/${branch}` : ''
 }
 
-async function syncBranch(folder, branch, selectedUpstream = '') {
+async function syncBranch(folder, branch, selectedUpstream = '', allowDirtySync = false) {
   async function git(...args) {
-    const result = await exec('git', ['-C', folder, ...args], { timeout: 120000, windowsHide: true, maxBuffer: 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'Never', GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND || 'ssh -oBatchMode=yes' } })
+    const result = await exec('git', ['-C', folder, ...args], { timeout: 120000, windowsHide: true, maxBuffer: 1024 * 1024, env: { ...process.env, LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'Never', GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND || 'ssh -oBatchMode=yes' } })
     return result.stdout.trim()
   }
   try {
     const localRef = `refs/heads/${branch}`
     await git('check-ref-format', localRef)
     const current = await git('branch', '--show-current')
-    if (await git('status', '--porcelain', '--untracked-files=normal')) return '已跳过：工作区有未提交或未跟踪的文件。'
+    if (allowDirtySync !== true && await git('status', '--porcelain', '--untracked-files=normal')) return '已跳过：工作区有未提交或未跟踪的文件。'
     const refs = await readUpstreams(git)
     const upstream = selectedUpstream || defaultUpstream(refs, branch)
     if (!upstream) return '已跳过：没有可用的同名上游，请选择远程分支。'
@@ -48,10 +48,16 @@ async function syncBranch(folder, branch, selectedUpstream = '') {
     const [ahead, behind] = counts.map(Number)
     if (ahead > 0) return `已跳过：本地领先 ${ahead} 个提交，落后 ${behind} 个提交。`
     if (behind === 0) return `已是最新：${branch} 与 ${upstream} 一致。`
-    if (await git('status', '--porcelain', '--untracked-files=normal')) return '已跳过：检查期间工作区发生了变化。'
+    if (allowDirtySync !== true && await git('status', '--porcelain', '--untracked-files=normal')) return '已跳过：检查期间工作区发生了变化。'
     if (current === branch) {
       if (await git('branch', '--show-current') !== branch) return '已跳过：检查期间当前分支发生了变化。'
-      await git('merge', '--ff-only', '--no-autostash', remoteOid)
+      try {
+        await git('merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', remoteOid)
+      } catch (error) {
+        if (/would be (overwritten|removed) by merge|unmerged files/.test(error.stderr))
+          return '已跳过：本地变更与远端更新冲突，未自动合并。'
+        throw error
+      }
     } else await git(...fetch, `${remoteRef}:${localRef}`)
     return `同步成功：${branch} 从 ${upstream} 更新（之前落后 ${behind} 个提交）。`
   } catch (error) { return `同步失败：${(error.stderr || error.message).trim()}` }

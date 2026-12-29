@@ -6,7 +6,7 @@ const path = require('node:path')
 const { execFileSync } = require('node:child_process')
 const { listChanges, readChanges, readPreview, prepareChange, applyChange, prepareTrashBatch, applyTrashBatch } = require('./changes.cjs')
 
-test('batch trash preserves the index and reports files changed after confirmation', async t => {
+test('batch discard preserves the index and reports files changed after confirmation', async t => {
   const repo = await fs.mkdtemp(path.join(os.tmpdir(), 'branch-sync-batch-'))
   t.after(() => fs.rm(repo, { recursive: true, force: true }))
   const git = (...args) => execFileSync('git', ['-C', repo, ...args], { stdio: 'pipe' })
@@ -22,7 +22,8 @@ test('batch trash preserves the index and reports files changed after confirmati
   const trashed = []
   const result = await applyTrashBatch(repo, prepared, async file => { trashed.push(path.basename(file)); await fs.unlink(file) })
   assert.deepEqual(result.moved, ['tracked.txt', 'new.txt'])
-  assert.deepEqual(trashed, result.moved)
+  assert.deepEqual(trashed, ['new.txt'])
+  assert.equal(await fs.readFile(path.join(repo, 'tracked.txt'), 'utf8'), 'original')
   assert.equal(result.failed[0].file, 'changed-later.txt')
   assert.match(result.failed[0].message, /状态已变化/)
   assert.equal(git('show', ':tracked.txt').toString(), 'original')

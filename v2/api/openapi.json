@@ -1124,7 +1124,8 @@
         "x-ipc-arguments": [
           "path",
           "file",
-          "action"
+          "action",
+          "version"
         ],
         "requestBody": {
           "required": true,
@@ -1140,6 +1141,9 @@
                     "type": "string"
                   },
                   "action": {
+                    "type": "string"
+                  },
+                  "version": {
                     "type": "string"
                   }
                 },
@@ -1171,7 +1175,8 @@
         "operationId": "callTrashBatch",
         "x-ipc-arguments": [
           "path",
-          "files"
+          "files",
+          "versions"
         ],
         "requestBody": {
           "required": true,
@@ -1184,6 +1189,12 @@
                     "type": "string"
                   },
                   "files": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "versions": {
                     "type": "array",
                     "items": {
                       "type": "string"
@@ -3071,6 +3082,9 @@
           "upstream": {
             "type": "string"
           },
+          "allowDirtySync": {
+            "type": "boolean"
+          },
           "logoPath": {
             "type": "string",
             "nullable": true
@@ -3423,6 +3437,9 @@
             "type": "string"
           },
           "status": {
+            "type": "string"
+          },
+          "version": {
             "type": "string"
           },
           "staged": {

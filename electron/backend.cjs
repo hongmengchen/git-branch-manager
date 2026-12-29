@@ -72,7 +72,7 @@ exports.start = async ({ handle, emit, dir, cache, legacy, syncRunner, generatio
       // Stopping during an asynchronous preflight must not launch a new write.
       if(current && !current())return
       if(syncRunner)message=await syncRunner(repo)
-      else message = await syncBranch(repo.path, repo.branch, repo.upstream)
+      else message = await syncBranch(repo.path, repo.branch, repo.upstream, repo.allowDirtySync)
       message = require('./cleanup.cjs').redact(message)
       job.syncResult = { message, time: new Date().toISOString() }; log(repo, message)
     } catch (error) { const message = require('./cleanup.cjs').redact(`检查失败：${error.killed ? '连接超时。' : (error.stderr || error.message).trim()}`); job.syncResult = { message, time: new Date().toISOString() }; log(repo, message) }
@@ -467,7 +467,7 @@ exports.start = async ({ handle, emit, dir, cache, legacy, syncRunner, generatio
       const result = await native("confirm", { type: 'warning', title: label, message: `确定对以下文件执行“${label}”吗？`, detail: `${file}\n\n${detail}`, buttons: ['取消', label], defaultId: 0, cancelId: 0, noLink: true })
       if (result.response !== 1) return false
       await applyChange(repo.path, file, action, prepared.fingerprint, full => native("trash",full))
-      log(repo, `${label}：${file}`)
+      log(repo, `工作区：${label} · ${file}`)
       return true
     } finally { job.busy = false; notify() }
   })
@@ -478,10 +478,16 @@ exports.start = async ({ handle, emit, dir, cache, legacy, syncRunner, generatio
     try {
       const prepared = await prepareTrashBatch(repo.path, files)
       const names = files.slice(0, 15).join('\n') + (files.length > 15 ? `\n……另有 ${files.length - 15} 个文件` : '')
-      const result = await native("confirm", { type: 'warning', title: '批量移入回收站', message: `确定将 ${files.length} 个文件移入回收站吗？`, detail: `${names}\n\n已跟踪文件会在工作区显示为删除，暂存区不会改变。文件可从回收站还原。`, buttons: ['取消', '移入回收站'], defaultId: 0, cancelId: 0, noLink: true })
+      const count = prepared.filter(item => item.action === 'trash').length
+      const detail = [
+        names,
+        count < files.length && (files.length - count) + ' 个文件将恢复到暂存区版本，未暂存的改动无法撤销。',
+        count && count + ' 个未跟踪文件将移入系统回收站。'
+      ].filter(Boolean).join('\n\n')
+      const result = await native("confirm", { type: 'warning', title: '丢弃所选变更', message: '确认丢弃所选变更？', detail, buttons: ['取消', '丢弃改动'], defaultId: 0, cancelId: 0, noLink: true })
       if (result.response !== 1) return null
       const outcome = await applyTrashBatch(repo.path, prepared, full => native("trash",full))
-      if (outcome.moved.length) log(repo, `已将 ${outcome.moved.length} 个文件移入回收站。`)
+      log(repo, `工作区：已处理 ${outcome.moved.length} 个文件，失败 ${outcome.failed.length} 个。`)
       return outcome
     } finally { job.busy = false; notify() }
   })
@@ -494,8 +500,10 @@ exports.start = async ({ handle, emit, dir, cache, legacy, syncRunner, generatio
     if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) throw new Error('检查间隔须为 1–1440 分钟。')
     const upstream = changes.upstream ?? (repo.branch === changes.branch ? repo.upstream : '')
     if (upstream && upstream !== repo.upstream && !info.remoteBranches.includes(upstream)) throw new Error('请选择有效的远程分支。')
-    const previous={branch:repo.branch,minutes:repo.minutes,upstream:repo.upstream}
-    Object.assign(repo, { branch: changes.branch, minutes, upstream })
+    const allowDirtySync = changes.allowDirtySync ?? repo.allowDirtySync ?? false
+    if (typeof allowDirtySync !== 'boolean') throw Error('无冲突同步设置无效。')
+    const previous={branch:repo.branch,minutes:repo.minutes,upstream:repo.upstream,allowDirtySync:repo.allowDirtySync}
+    Object.assign(repo, { branch: changes.branch, minutes, upstream, allowDirtySync })
     try{await save()}catch(error){Object.assign(repo,previous);throw error}
     notify(); return { ...repo }
   }

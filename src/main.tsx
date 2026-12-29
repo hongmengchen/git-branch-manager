@@ -14,7 +14,7 @@ type Migration = { name?: string; count?: number; unit?: string; paths?: string[
 
 import { invoke } from '../v2/api'
 import { ReadingList } from './hd/list'
-import { Button, Input } from './hd/controls'
+import { Button, Input, Switch } from './hd/controls'
 import './hd/styles.css'
 import React, { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -46,7 +46,41 @@ import { Cleanup, TaskDock, TaskDrawer } from './cleanup.tsx'
 import { MultiCleanup } from './multi-cleanup.tsx'
 import { ReviewRequests } from './review-requests.tsx'
 import { getRepoSyncStatus, summarizeSyncStatuses } from './sync-status.ts'
-const canSelectFile = (file: Change) => !/[RCUD]/.test(file.status) && !['AA', 'DD'].includes(file.status)
+const canSelectFile = (file: Change) =>
+  file.version !== '' && (file.status === '??' || /^[ MAT][MD]$/.test(file.status))
+type ChangeRequest = { folder: string; files: Change[]; kind: 'discard' | 'trash' | 'unstage' | 'batch' }
+
+function ChangeConfirmation({ request, busy, cancel, confirm }: {
+  request: ChangeRequest
+  busy: boolean
+  cancel: () => void
+  confirm: () => void
+}) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => { dialog.current?.showModal() }, [])
+  const unstage = request.kind === 'unstage'
+  const untracked = request.files.filter((file) => file.status === '??').length
+  const tracked = request.files.length - untracked
+  const label = unstage ? '取消暂存' : tracked ? '丢弃改动' : '移入回收站'
+  return (
+    <dialog className="change-confirm" ref={dialog} onCancel={cancel} aria-labelledby="change-title">
+      <h3 id="change-title">确认{label}？</h3>
+      {unstage ? <p>仅取消暂存，保留工作区内容。</p> : (
+        <>
+          {tracked > 0 && <p>{tracked} 个文件将恢复到暂存区版本，未暂存的改动无法撤销。</p>}
+          {untracked > 0 && <p>{untracked} 个未跟踪文件将移入系统回收站。</p>}
+        </>
+      )}
+      <ul>{request.files.map((file) => <li key={file.path}>{file.path}</li>)}</ul>
+      <div>
+        <Button variant="outline" size="sm" onClick={cancel}>取消</Button>
+        <Button variant={unstage ? 'default' : 'destructive'} size="sm" disabled={busy} onClick={confirm}>
+          {label}
+        </Button>
+      </div>
+    </dialog>
+  )
+}
 const pathKey = (path: string) => path.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase()
 function FilePreview({ viewer, mode }: { viewer: Viewer; mode: string }) {
   if (viewer.missing) return <div className="viewer-message">此版本的文件已删除。</div>
@@ -194,6 +228,8 @@ function App() {
   const [error, setError] = useState('')
   const [files, setFiles] = useState<Change[]>([])
   const [selectedFiles, setSelectedFiles] = useState<string[]>([])
+  const [pendingChange, setPendingChange] = useState<ChangeRequest | null>(null)
+  const [changing, setChanging] = useState(false)
   const [fileError, setFileError] = useState('')
   const [viewer, setViewer] = useState<Viewer | null>(null)
   const [viewerMode, setViewerMode] = useState('preview')
@@ -326,6 +362,7 @@ function App() {
   useEffect(() => {
     setFiles([])
     setSelectedFiles([])
+    setPendingChange(null)
     setViewer(null)
     setFileError('')
     fileRequest.current++
@@ -336,8 +373,8 @@ function App() {
     setBranchBase('')
   }, [config.path])
   useEffect(() => {
-    if (config.path && !job.busy) refreshFiles()
-  }, [config.path, job.busy])
+    if (page === 'changes' && config.path && !job.busy) refreshFiles()
+  }, [config.path, job.busy, page])
   useEffect(() => {
     setBranchData(null)
     setBranchUpdatedAt(null)
@@ -403,43 +440,43 @@ function App() {
       if (request === fileRequest.current) setViewer({ file, side, error: ipcMessage(e) })
     }
   }
-  async function changeAction(file: Change, kind: string) {
-    const current = selection.current,
-      folder = config.path
-    try {
-      setFileError('')
-      const changed = await api.changeAction(folder, file.path, kind)
-      if (changed && selection.current === current) {
-        fileRequest.current++
-        setViewer(null)
-        await refreshFiles()
-      }
-    } catch (e) {
-      if (selection.current === current) {
-        setFileError(ipcMessage(e))
-        await refreshFiles().then(() => setFileError(ipcMessage(e)))
-      }
-    }
+  function requestChange(items: Change[], kind: ChangeRequest['kind']) {
+    if (!items.length || changing || job.busy) return
+    const request = { folder: config.path, files: items, kind }
+    // The legacy Electron backend supplies its own native confirmation.
+    if (items.every((file) => file.version === undefined)) void applyChanges(request)
+    else setPendingChange(request)
   }
-  async function trashSelected() {
-    const current = selection.current,
-      folder = config.path
+  async function applyChanges({ folder, files: items, kind }: ChangeRequest) {
+    if (folder !== config.path || changing || job.busy) return
+    const current = selection.current
+    setPendingChange(null)
+    setChanging(true)
+    setFileError('')
     try {
-      setFileError('')
-      const result = await api.trashBatch(folder, selectedFiles)
-      if (result && selection.current === current) {
+      const first = items[0]
+      const result = kind === 'batch'
+        ? await api.trashBatch(folder, items.map((item) => item.path), items.map((item) => item.version ?? ''))
+        : await api.changeAction(folder, first.path, kind, first.version)
+      if (!result || selection.current !== current) return
+      fileRequest.current++
+      setViewer(null)
+      if (typeof result !== 'boolean') {
         setSelectedFiles(result.failed.map((item) => item.file))
-        await refreshFiles()
         if (result.failed.length)
           setFileError(
-            `已移入 ${result.moved.length} 个文件；${result.failed.length} 个失败：${result.failed.map((item) => `${item.file}（${item.message}）`).join('；')}`,
+            `已处理 ${result.moved.length} 个文件；${result.failed.length} 个失败：${result.failed.map((item) => `${item.file}（${item.message}）`).join('；')}`,
           )
       }
-    } catch (e) {
-      if (selection.current === current) {
-        await refreshFiles()
-        setFileError(ipcMessage(e))
+      if (first.version) {
+        const { state } = await api.initial()
+        if (selection.current === current) applyBackendState(state)
       }
+    } catch (e) {
+      if (selection.current === current) setFileError(ipcMessage(e))
+    } finally {
+      if (selection.current === current) await refreshFiles()
+      setChanging(false)
     }
   }
   function applyBackendState(next: GitState) {
@@ -734,6 +771,14 @@ function App() {
         </div>
       </aside>
       <main>
+        {pendingChange && pendingChange.folder === config.path && (
+          <ChangeConfirmation
+            request={pendingChange}
+            busy={!!job.busy || changing}
+            cancel={() => setPendingChange(null)}
+            confirm={() => applyChanges(pendingChange)}
+          />
+        )}
         {migration && (
           <dialog
             open
@@ -992,6 +1037,18 @@ function App() {
                             </div>
                           </div>
                         </div>
+                        <label className="sync-option">
+                          <Switch
+                            aria-label="有本地变更时允许无冲突同步"
+                            checked={!!config.allowDirtySync}
+                            disabled={locked || configSaving}
+                            onCheckedChange={(allowDirtySync) => save({ ...config, allowDirtySync })}
+                          />
+                          <span>
+                            有本地变更时允许无冲突同步
+                            <small>{job.running ? '停止定时同步后可修改此设置。' : '仅在 Git 可以安全快进时更新，不会自动搁置本地改动。'}</small>
+                          </span>
+                        </label>
                         <div className="actions">
                           <Button
                             variant="default"
@@ -1031,7 +1088,7 @@ function App() {
                         <div className="activity-heading">
                           <div>
                             <h2>工作区变更</h2>
-                            <p>有未提交或未跟踪的文件时，同步会跳过。</p>
+                            <p>{config.allowDirtySync ? '仅在快进不会覆盖本地改动时同步当前分支。' : '当前分支有变更时会跳过同步，可在同步概览中更改。'}</p>
                           </div>
                           <Button variant="outline" size="sm" className="secondary" onClick={refreshFiles}>
                             <RefreshCw size={14} />
@@ -1048,35 +1105,35 @@ function App() {
                                   checked={
                                     selectableFiles.length > 0 && selectedFiles.length === selectableFiles.length
                                   }
-                                  disabled={!selectableFiles.length || job.busy}
+                                  disabled={!selectableFiles.length || job.busy || changing}
                                   onChange={(e) =>
                                     setSelectedFiles(
                                       e.target.checked ? selectableFiles.map((file) => file.path) : [],
                                     )
                                   }
                                 />
-                                全选可回收文件
+                                全选可丢弃的变更
                               </label>
                               <Button
                                 variant="outline"
                                 size="sm"
                                 className="secondary"
-                                disabled={!selectedFiles.length || job.busy}
-                                onClick={trashSelected}
+                                disabled={!selectedFiles.length || job.busy || changing}
+                                onClick={() => requestChange(selectableFiles.filter((item) => selectedFiles.includes(item.path)), 'batch')}
                               >
-                                移入回收站{selectedFiles.length > 0 ? `（${selectedFiles.length}）` : ''}
+                                丢弃所选变更{selectedFiles.length > 0 ? `（${selectedFiles.length}）` : ''}
                               </Button>
                             </div>
                             <div className="file-list">
                               {files.map((file) => {
-                                const supported = !/[RCU]/.test(file.status) && !['AA', 'DD'].includes(file.status)
+                                const canUnstage = file.version !== '' && /^(?:[MAT][ MD]|D )$/.test(file.status)
                                 return (
-                                  <div className="file-row" key={file.path}>
+                                  <div className="file-row" key={file.status + file.path}>
                                     <input
                                       type="checkbox"
                                       aria-label={'选择 ' + file.path}
-                                      checked={selectedFiles.includes(file.path)}
-                                      disabled={!canSelectFile(file) || job.busy}
+                                      checked={canSelectFile(file) && selectedFiles.includes(file.path)}
+                                      disabled={!canSelectFile(file) || job.busy || changing}
                                       onChange={(e) =>
                                         setSelectedFiles((items) =>
                                           e.target.checked
@@ -1095,10 +1152,10 @@ function App() {
                                       {file.status !== '??' && file.status[0] !== ' ' && (
                                         <>
                                           <button onClick={() => openFile(file, 'staged')}>已暂存</button>
-                                          {supported && (
+                                          {canUnstage && (
                                             <button
-                                              disabled={job.busy}
-                                              onClick={() => changeAction(file, 'unstage')}
+                                              disabled={job.busy || changing}
+                                              onClick={() => requestChange([file], 'unstage')}
                                             >
                                               取消暂存
                                             </button>
@@ -1110,14 +1167,14 @@ function App() {
                                           <button onClick={() => openFile(file, 'working')}>
                                             {file.status === '??' ? '查看' : '未暂存'}
                                           </button>
-                                          {supported && (
+                                          {canSelectFile(file) && (
                                             <Button
                                               variant="destructive"
                                               size="sm"
                                               className="danger-action"
-                                              disabled={job.busy}
+                                              disabled={job.busy || changing}
                                               onClick={() =>
-                                                changeAction(file, file.status === '??' ? 'trash' : 'discard')
+                                                requestChange([file], file.status === '??' ? 'trash' : 'discard')
                                               }
                                             >
                                               {file.status === '??' ? '移入回收站' : '丢弃改动'}

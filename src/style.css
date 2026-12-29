@@ -83,6 +83,14 @@
 .select-wrap{display:flex;align-items:center;gap:8px;height:39px;border:1px solid var(--line);border-radius:7px;padding:0 10px;background:var(--panel);color:var(--muted)}
 .select-wrap select{appearance:none;min-width:0;flex:1;background:transparent;border:0;color:var(--ink);outline:none;font-size:12px}
 .select-wrap option{background:var(--raised);color:white}
+.repository label.sync-option{display:flex;align-items:flex-start;gap:9px;margin-top:18px;color:var(--ink);cursor:pointer}
+.change-confirm{margin:auto;width:min(440px,90vw);padding:22px;border-radius:12px;border:1px solid var(--line);background:var(--panel);color:var(--ink);box-shadow:0 12px 45px #0003}
+.change-confirm::backdrop{background:#0006}
+.change-confirm h3{font-size:16px;margin:0 0 12px}
+.change-confirm p,.change-confirm ul{font-size:13px;line-height:1.6;margin:6px 0}
+.change-confirm ul{max-height:35vh;overflow:auto;overflow-wrap:anywhere;padding:10px;background:var(--raised);border-radius:6px}
+.change-confirm>div{display:flex;justify-content:flex-end;margin-top:18px;gap:8px}
+.sync-option small{display:block;margin-top:4px;color:var(--muted);font-size:12px;font-weight:400;line-height:1.5}
 .actions{border-top:1px solid var(--line);display:flex;align-items:center;gap:9px;margin-top:24px;padding-top:20px}
 .action-hint{font-size:11px;color:var(--muted);margin-left:auto}
 .activity{margin-top:32px}

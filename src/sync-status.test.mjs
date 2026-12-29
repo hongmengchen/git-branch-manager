@@ -1,8 +1,16 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { getRepoSyncStatus, summarizeSyncStatuses } from './sync-status.ts'
+import { getLatestSyncEntry, getRepoSyncStatus, summarizeSyncStatuses } from './sync-status.ts'
 
 const repo = { path: 'C:/repo/demo', branch: 'main' }
+
+test('workspace actions do not replace the latest sync result', () => {
+  const status = getLatestSyncEntry([
+    { repo: repo.path, message: '工作区：已处理 1 个文件，失败 1 个。' },
+    { repo: repo.path, message: '已同步 main' }
+  ], repo.path)
+  assert.equal(status.message, '已同步 main')
+})
 
 test('derives distinct semantic statuses from job state and sync history', () => {
   const now = Date.parse('2026-12-28T09:30:00+08:00')

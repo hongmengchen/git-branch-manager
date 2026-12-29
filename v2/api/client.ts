@@ -420,6 +420,7 @@ export interface Repository {
   branch: string;
   minutes: number;
   upstream?: string;
+  allowDirtySync?: boolean;
   /** @nullable */
   logoPath?: string | null;
   enabled?: boolean;
@@ -531,6 +532,7 @@ export interface BranchResult {
 export interface Change {
   path: string;
   status: string;
+  version?: string;
   staged?: boolean;
   unstaged?: boolean;
   untracked?: boolean;
@@ -724,11 +726,13 @@ export type CallChangeActionBody = {
   path: string;
   file: string;
   action: string;
+  version?: string;
 };
 
 export type CallTrashBatchBody = {
   path: string;
   files: string[];
+  versions?: string[];
 };
 
 export type CallTrashBatch200FailedItem = {

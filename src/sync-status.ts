@@ -1,5 +1,5 @@
 import type { History, Job, Repository } from '../v2/api/client.ts'
-const NON_SYNC_PREFIXES = ['分支清理完成', '已将 ', '已切换', '已移除']
+const NON_SYNC_PREFIXES = ['工作区：', '分支清理完成', '已将 ', '已切换', '已移除']
 
 function isSyncMessage(message?: string) {
   if (!message || typeof message !== 'string') return false
