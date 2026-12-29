@@ -22,13 +22,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: pnpm/action-setup@f53f5227a9e83886ab598c617f3c170fab62f0d3 # v6
+        with:
+          version: 11.27.0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-          cache: npm
-      - run: npm ci
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
       - run: node --test "v2/*.test.cjs"
-      - run: npm test
+      - run: pnpm run test
       - name: Test real Desk images and local-only sync
         if: github.event_name == 'workflow_dispatch' && inputs.publish
         run: |
@@ -50,10 +53,10 @@ jobs:
             node scripts/desk-image-ci.cjs
             if ($LASTEXITCODE) { throw "Regression with Desk $version" }
           }
-      - run: npm run dist
+      - run: pnpm run dist
       - run: node scripts/verify-update.cjs
-      - run: npm run smoke
-      - run: npm run test:ui
+      - run: pnpm run smoke
+      - run: pnpm run test:ui
       - run: Copy-Item *-plugin.zip release
       - name: Universal package contract
         shell: pwsh
@@ -101,7 +104,10 @@ jobs:
           $exe = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Filter "$name.exe" -Recurse | Select-Object -First 1
           if (!$exe) { throw '1.0.0 did not install' }
           $env:NODE_PATH = "$env:RUNNER_TEMP\probe\node_modules"
-          npm install --prefix "$env:RUNNER_TEMP\probe" --no-audit --no-fund --ignore-scripts playwright-core@1.58.2
+          $probe = Join-Path $env:RUNNER_TEMP 'probe'
+          New-Item -ItemType Directory -Path $probe -Force | Out-Null
+          Set-Content -LiteralPath (Join-Path $probe 'package.json') -Value '{"private":true}'
+          pnpm --dir $probe add --save-exact --ignore-scripts playwright-core@1.58.2
           node scripts/upgrade-ci.cjs $exe.FullName
           if ($LASTEXITCODE) { throw 'Update failed' }
       - name: Checksums

@@ -12,7 +12,7 @@
 
 1. Fork 仓库，从 `main` 创建分支，按 [README](README.md) 准备构建环境。
 2. 让一次改动聚焦一个问题。修复缺陷时，尽量提供能复现问题的最小测试。
-3. 在 Windows 上执行 `npm test`、`npm run build`、`npm run smoke`。用临时仓库验证同步、未提交变更保护和工作树操作。
+3. 在 Windows 上执行 `pnpm test`、`pnpm run build`、`pnpm run smoke`。用临时仓库验证同步、未提交变更保护和工作树操作。
 4. 提交 Pull Request 时说明改动范围、验证结果和未覆盖的情况。界面改动请附浅色或深色截图。
 
 [Windows 工作流](https://github.com/hongmengchen/git-branch-manager/actions/workflows/ci.yml) 会在 Pull Request 中运行构建和测试。日常贡献无需修改发布版本号。

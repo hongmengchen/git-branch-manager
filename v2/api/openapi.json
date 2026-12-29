@@ -1,0 +1,3448 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "git-branch-manager IPC",
+    "version": "2.0",
+    "description": "Local protocol 2. Paths are logical operation IDs. Transport is Desk IPC."
+  },
+  "paths": {
+    "/git-branch-manager/initial": {
+      "post": {
+        "operationId": "callInitial",
+        "x-ipc-arguments": [
+          "caller"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "caller": {
+                    "type": "string",
+                    "enum": [
+                      "terminal"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decoded IPC value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "config": {
+                      "$ref": "#/components/schemas/Settings"
+                    },
+                    "state": {
+                      "$ref": "#/components/schemas/GitState"
+                    },
+                    "platform": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "config",
+                    "state",
+                    "platform"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/git-branch-manager/git.import": {
+      "post": {
+        "operationId": "callGitImport",
+        "x-ipc-arguments": [
+          "repos"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "repos": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "path": {
+                          "type": "string"
+                        },
+                        "branch": {
+                          "type": "string"
+                        },
+                        "minutes": {
+                          "type": "integer"
+                        },
+                        "logoPath": {
+                          "type": "string",
+                          "nullable": true
+                        }
+                      },
+                      "required": [
+                        "path"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "repos"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decoded IPC value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/git-branch-manager/choose": {
+      "post": {
+        "operationId": "callChoose",
+        "x-ipc-arguments": [
+          "folder"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "folder": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decoded IPC value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "root": {
+                      "type": "string"
+                    },
+                    "branches": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "defaultBranch": {
+                      "type": "string"
+                    },
+                    "currentBranch": {
+                      "type": "string"
+                    },
+                    "remoteBranches": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "syncUpstreams": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    },
+                    "config": {
+                      "$ref": "#/components/schemas/Settings"
+                    },
+                    "repo": {
+                      "$ref": "#/components/schemas/Repository"
+                    }
+                  },
+                  "required": [
+                    "root",
+                    "branches",
+                    "defaultBranch",
+                    "currentBranch",
+                    "remoteBranches",
+                    "syncUpstreams",
+                    "config",
+                    "repo"
+                  ],
+                  "nullable": true
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/git-branch-manager/repo-logos": {
+      "post": {
+        "operationId": "callRepoLogos",
+        "x-ipc-arguments": [],
+        "responses": {
+          "200": {
+            "description": "Decoded IPC value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      },
+                      "url": {
+                        "type": "string",
+                        "nullable": true
+                      },
+                      "customUnavailable": {
+                        "type": "boolean"
+                      },
+                      "source": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "path",
+                      "url"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/git-branch-manager/choose-repo-logo": {
+      "post": {
+        "operationId": "callChooseRepoLogo",
+        "x-ipc-arguments": [
+          "path"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decoded IPC value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/git-branch-manager/reset-repo-logo": {
+      "post": {
+        "operationId": "callResetRepoLogo",
+        "x-ipc-arguments": [
+          "path"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decoded IPC value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/git-branch-manager/inspect": {
+      "post": {
+        "operationId": "callInspect",
+        "x-ipc-arguments": [
+          "path"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decoded IPC value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepositoryInfo"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/git-branch-manager/branches": {
+      "post": {
+        "operationId": "callBranches",
+        "x-ipc-arguments": [
+          "path",
+          "base",
+          "force"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "base": {
+                    "type": "string"
+                  },
+                  "force": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "path",
+                  "base"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decoded IPC value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BranchResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/git-branch-manager/open-branch": {
+      "post": {
+        "operationId": "callOpenBranch",
+        "x-ipc-arguments": [
+          "path",
+          "remote",
+          "name"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "remote": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path",
+                  "remote",
+                  "name"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decoded IPC value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/git-branch-manager/review-requests": {
+      "post": {
+        "operationId": "callReviewRequests",
+        "x-ipc-arguments": [
+          "path"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decoded IPC value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ReviewGroup"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/git-branch-manager/open-review-request": {
+      "post": {
+        "operationId": "callOpenReviewRequest",
+        "x-ipc-arguments": [
+          "path",
+          "remote",
+          "id"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "remote": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "path",
+                  "remote",
+                  "id"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decoded IPC value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/git-branch-manager/cleanup-toggle": {
+      "post": {
+        "operationId": "callCleanupToggle",
+        "x-ipc-arguments": [
+          "path",
+          "enabled"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "path",
+                  "enabled"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decoded IPC value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Repository"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/git-branch-manager/cleanup-refresh": {
+      "post": {
+        "operationId": "callCleanupRefresh",
+        "x-ipc-arguments": [
+          "path",
+          "remote"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "remote": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decoded IPC value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitState"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/git-branch-manager/cleanup-confirm": {
+      "post": {
+        "operationId": "callCleanupConfirm",
+        "x-ipc-arguments": [
+          "path",
+          "ids",
+          "scanId",
+          "remote"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "ids": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "scanId": {
+                    "type": "string",
+                    "nullable": true
+                  },
+                  "remote": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "path",
+                  "ids",
+                  "scanId"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decoded IPC value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/git-branch-manager/cleanup-log": {
+      "post": {
+        "operationId": "callCleanupLog",
+        "x-ipc-arguments": [
+          "id"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decoded IPC value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/TaskItem"
+                      }
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "items"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/git-branch-manager/cleanup-review": {
+      "post": {
+        "operationId": "callCleanupReview",
+        "x-ipc-arguments": [
+          "paths"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "paths": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "paths"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decoded IPC value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CleanupView"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/git-branch-manager/cleanup-scan-v2": {
+      "post": {
+        "operationId": "callCleanupScanV2",
+        "x-ipc-arguments": [
+          "projects",
+          "options"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "projects": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "options": {
+                    "type": "object",
+                    "additionalProperties": true
+                  }
+                },
+                "required": [
+                  "projects"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decoded IPC value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CleanupView"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/git-branch-manager/cleanup-plan-v2": {
+      "post": {
+        "operationId": "callCleanupPlanV2",
+        "x-ipc-arguments": [
+          "projects",
+          "options",
+          "scope"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "projects": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "options": {
+                    "type": "object",
+                    "properties": {
+                      "roots": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "depth": {
+                        "type": "integer"
+                      },
+                      "prs": {
+                        "type": "boolean"
+                      },
+                      "keep": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  },
+                  "scope": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "projects",
+                  "options"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decoded IPC value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewPlan"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/git-branch-manager/cleanup-execute-v2": {
+      "post": {
+        "operationId": "callCleanupExecuteV2",
+        "x-ipc-arguments": [
+          "plan",
+          "options"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "plan": {
+                    "$ref": "#/components/schemas/ReviewPlan"
+                  },
+                  "options": {
+                    "type": "object",
+                    "additionalProperties": true
+                  }
+                },
+                "required": [
+                  "plan",
+                  "options"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decoded IPC value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "taskId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "taskId"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/git-branch-manager/cleanup-report-copy": {
+      "post": {
+        "operationId": "callCleanupReportCopy",
+        "x-ipc-arguments": [
+          "id"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decoded IPC value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/git-branch-manager/changes": {
+      "post": {
+        "operationId": "callChanges",
+        "x-ipc-arguments": [
+          "path"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decoded IPC value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Change"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/git-branch-manager/change-content": {
+      "post": {
+        "operationId": "callChangeContent",
+        "x-ipc-arguments": [
+          "path",
+          "file",
+          "side"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "file": {
+                    "type": "string"
+                  },
+                  "side": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path",
+                  "file",
+                  "side"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decoded IPC value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string"
+                    },
+                    "missing": {
+                      "type": "boolean"
+                    },
+                    "dataUrl": {
+                      "type": "string"
+                    },
+                    "base64": {
+                      "type": "string"
+                    },
+                    "mime": {
+                      "type": "string"
+                    },
+                    "html": {
+                      "type": "string"
+                    },
+                    "diff": {
+                      "type": "object",
+                      "properties": {
+                        "original": {
+                          "type": "string"
+                        },
+                        "modified": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "original",
+                        "modified"
+                      ]
+                    },
+                    "original": {
+                      "type": "string"
+                    },
+                    "modified": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/git-branch-manager/change-action": {
+      "post": {
+        "operationId": "callChangeAction",
+        "x-ipc-arguments": [
+          "path",
+          "file",
+          "action"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "file": {
+                    "type": "string"
+                  },
+                  "action": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path",
+                  "file",
+                  "action"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decoded IPC value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/git-branch-manager/trash-batch": {
+      "post": {
+        "operationId": "callTrashBatch",
+        "x-ipc-arguments": [
+          "path",
+          "files"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "files": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "path",
+                  "files"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decoded IPC value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "moved": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "failed": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "file": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "file",
+                          "message"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "moved",
+                    "failed"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/git-branch-manager/configure": {
+      "post": {
+        "operationId": "callConfigure",
+        "x-ipc-arguments": [
+          "config"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "config": {
+                    "$ref": "#/components/schemas/Repository"
+                  }
+                },
+                "required": [
+                  "config"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decoded IPC value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Repository"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/git-branch-manager/remove": {
+      "post": {
+        "operationId": "callRemove",
+        "x-ipc-arguments": [
+          "path"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decoded IPC value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Settings"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/git-branch-manager/toggle": {
+      "post": {
+        "operationId": "callToggle",
+        "x-ipc-arguments": [
+          "path",
+          "enabled"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "path"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decoded IPC value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitState"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/git-branch-manager/sync": {
+      "post": {
+        "operationId": "callSync",
+        "x-ipc-arguments": [
+          "path",
+          "options"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "options": {
+                    "type": "object",
+                    "properties": {
+                      "manual": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "manual"
+                    ]
+                  }
+                },
+                "required": [
+                  "path"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decoded IPC value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/git-branch-manager/terminal-query": {
+      "post": {
+        "operationId": "callTerminalQuery",
+        "x-ipc-arguments": [
+          "path",
+          "kind"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "branches",
+                      "changes",
+                      "worktrees"
+                    ]
+                  }
+                },
+                "required": [
+                  "path",
+                  "kind"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decoded IPC value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/BranchIndex"
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Change"
+                      }
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/git-branch-manager/terminal-sync": {
+      "post": {
+        "operationId": "callTerminalSync",
+        "x-ipc-arguments": [
+          "path",
+          "options"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "options": {
+                    "type": "object",
+                    "properties": {
+                      "manual": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "manual"
+                    ]
+                  }
+                },
+                "required": [
+                  "path"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decoded IPC value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/git-branch-manager/terminal-add": {
+      "post": {
+        "operationId": "callTerminalAdd",
+        "x-native-restriction": "unimplemented",
+        "x-ipc-arguments": [
+          "path",
+          "options"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "options": {
+                    "type": "object",
+                    "additionalProperties": true
+                  }
+                },
+                "required": [
+                  "path"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decoded IPC value",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/git-branch-manager/terminal-start": {
+      "post": {
+        "operationId": "callTerminalStart",
+        "x-native-restriction": "panel-required",
+        "x-ipc-arguments": [
+          "path",
+          "changes"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "changes": {
+                    "type": "object",
+                    "additionalProperties": true
+                  }
+                },
+                "required": [
+                  "path"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decoded IPC value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Unsupported"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/git-branch-manager/terminal-stop": {
+      "post": {
+        "operationId": "callTerminalStop",
+        "x-native-restriction": "panel-required",
+        "x-ipc-arguments": [
+          "path"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decoded IPC value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Unsupported"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/git-branch-manager/git.cleanup.preview": {
+      "post": {
+        "operationId": "callGitCleanupPreview",
+        "x-native-restriction": "unimplemented",
+        "x-ipc-arguments": [
+          "folder",
+          "id"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "folder": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "folder",
+                  "id"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decoded IPC value",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/git-branch-manager/git.cleanup.execute": {
+      "post": {
+        "operationId": "callGitCleanupExecute",
+        "x-native-restriction": "panel-required",
+        "x-ipc-arguments": [
+          "token",
+          "remotes"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "token": {
+                    "type": "string"
+                  },
+                  "remotes": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "token",
+                  "remotes"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decoded IPC value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Unsupported"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/git-branch-manager/git.cleanup.roots": {
+      "post": {
+        "operationId": "callGitCleanupRoots",
+        "x-native-restriction": "unimplemented",
+        "x-ipc-arguments": [
+          "folder"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "folder": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "folder"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decoded IPC value",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/git-branch-manager/cleanup-copy": {
+      "post": {
+        "operationId": "callCleanupCopy",
+        "x-ipc-arguments": [
+          "id",
+          "index"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "index": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "id",
+                  "index"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decoded IPC value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/git-branch-manager/open-project": {
+      "post": {
+        "operationId": "callOpenProject",
+        "x-ipc-arguments": [
+          "repo",
+          "folder",
+          "target"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "repo": {
+                    "type": "string"
+                  },
+                  "folder": {
+                    "type": "string"
+                  },
+                  "target": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "repo",
+                  "folder",
+                  "target"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decoded IPC value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Upstream": {
+        "type": "object",
+        "properties": {
+          "remote": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "ahead": {
+            "type": "integer"
+          },
+          "leading": {
+            "type": "object",
+            "properties": {
+              "count": {
+                "type": "integer"
+              },
+              "status": {
+                "type": "string"
+              },
+              "commits": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "oid": {
+                      "type": "string"
+                    },
+                    "subject": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "oid",
+                    "subject"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "count",
+              "status",
+              "commits"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "present",
+              "missing",
+              "unknown"
+            ]
+          }
+        },
+        "required": [
+          "remote",
+          "ref",
+          "leading",
+          "status"
+        ]
+      },
+      "Local": {
+        "type": "object",
+        "properties": {
+          "worktree": {
+            "type": "string"
+          },
+          "upstream": {
+            "$ref": "#/components/schemas/Upstream"
+          },
+          "deletion": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string"
+              },
+              "oid": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "status",
+              "source",
+              "oid",
+              "reason"
+            ]
+          }
+        }
+      },
+      "Candidate": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "local": {
+            "$ref": "#/components/schemas/Local"
+          },
+          "remotes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "remote": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "remote"
+              ]
+            }
+          },
+          "worktree": {
+            "type": "string"
+          },
+          "readOnly": {
+            "type": "boolean"
+          },
+          "detached": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "recommendation": {
+            "type": "object",
+            "properties": {
+              "reasons": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "behind": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "reasons",
+              "behind"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "remotes",
+          "recommendation"
+        ]
+      },
+      "RemoteCheck": {
+        "type": "object",
+        "properties": {
+          "remote": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "defaultBranch": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "message": {
+            "type": "string"
+          },
+          "reused": {
+            "type": "boolean"
+          },
+          "at": {
+            "type": "integer"
+          },
+          "stale": {
+            "type": "object",
+            "properties": {
+              "branches": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "at": {
+                "type": "integer"
+              },
+              "defaultBranch": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "branches",
+              "at",
+              "defaultBranch"
+            ]
+          }
+        },
+        "required": [
+          "remote",
+          "ok",
+          "defaultBranch",
+          "count",
+          "message",
+          "at"
+        ]
+      },
+      "CleanupInfo": {
+        "type": "object",
+        "properties": {
+          "remotes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RemoteCheck"
+            }
+          },
+          "staleAt": {
+            "type": "integer"
+          },
+          "unavailable": {
+            "type": "boolean"
+          },
+          "partial": {
+            "type": "boolean"
+          },
+          "scanning": {
+            "type": "boolean"
+          },
+          "scanId": {
+            "type": "string"
+          },
+          "base": {
+            "type": "string"
+          },
+          "scannedAt": {
+            "type": "integer"
+          },
+          "review": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Candidate"
+            }
+          },
+          "blocked": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Candidate"
+            }
+          },
+          "candidates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Candidate"
+            }
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "scanId"
+        ]
+      },
+      "TaskItem": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "completed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "repo": {
+            "type": "string"
+          },
+          "worktree": {
+            "type": "string"
+          },
+          "failure": {
+            "type": "object",
+            "properties": {
+              "hint": {
+                "type": "string"
+              },
+              "output": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "hint",
+              "output"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "waiting",
+              "running",
+              "done",
+              "failed",
+              "skipped",
+              "interrupted"
+            ]
+          },
+          "operations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "remote": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "completed",
+                    "not_present",
+                    "not_selected",
+                    "skipped",
+                    "failed"
+                  ]
+                },
+                "effect": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "kind",
+                "status",
+                "effect"
+              ]
+            }
+          },
+          "message": {
+            "type": "string"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "started": {
+                  "type": "integer"
+                },
+                "ended": {
+                  "type": "integer"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "exit": {
+                  "type": "integer"
+                },
+                "command": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "started",
+                "label",
+                "command"
+              ]
+            }
+          }
+        },
+        "required": [
+          "name",
+          "status"
+        ]
+      },
+      "CleanupTask": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "processed": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "started": {
+            "type": "integer"
+          },
+          "done": {
+            "type": "integer"
+          },
+          "failed": {
+            "type": "integer"
+          },
+          "skipped": {
+            "type": "integer"
+          },
+          "remote": {
+            "type": "boolean"
+          },
+          "interrupted": {
+            "type": "boolean"
+          },
+          "ended": {
+            "type": "integer"
+          },
+          "current": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "cwd": {
+                "type": "string"
+              },
+              "command": {
+                "type": "string"
+              },
+              "worktree": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "label",
+              "cwd",
+              "command"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "repo",
+          "processed",
+          "total",
+          "started",
+          "done",
+          "failed",
+          "skipped"
+        ]
+      },
+      "ReviewGroup": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "integer"
+                },
+                "state": {
+                  "type": "string"
+                },
+                "draft": {
+                  "type": "boolean"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "author": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "target": {
+                  "type": "string"
+                },
+                "updatedAt": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "state",
+                "title",
+                "author",
+                "source",
+                "target",
+                "updatedAt"
+              ]
+            }
+          }
+        },
+        "required": [
+          "name",
+          "host",
+          "project",
+          "provider",
+          "items"
+        ]
+      },
+      "Worktree": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "main": {
+            "type": "boolean"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "oid": {
+            "type": "string"
+          },
+          "merge": {
+            "type": "string",
+            "enum": [
+              "merged",
+              "unmerged",
+              "unknown"
+            ]
+          },
+          "locked": {
+            "type": "boolean"
+          },
+          "lockReason": {
+            "type": "string"
+          },
+          "modified": {
+            "type": "integer"
+          },
+          "untracked": {
+            "type": "integer"
+          },
+          "ignored": {
+            "type": "integer"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "files": {
+            "type": "object",
+            "properties": {
+              "modified": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/WorktreeFile"
+                }
+              },
+              "untracked": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/WorktreeFile"
+                }
+              },
+              "ignored": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/WorktreeFile"
+                }
+              }
+            },
+            "required": [
+              "modified",
+              "untracked",
+              "ignored"
+            ]
+          },
+          "activityEvidence": {
+            "type": "object",
+            "properties": {
+              "scope": {
+                "type": "string"
+              },
+              "checkedAt": {
+                "type": "string"
+              },
+              "sources": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "source": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "sessions": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "updatedAt": {
+                            "type": "integer"
+                          },
+                          "archived": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "updatedAt",
+                          "archived"
+                        ]
+                      }
+                    },
+                    "reason": {
+                      "type": "string"
+                    },
+                    "truncated": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "source",
+                    "status",
+                    "sessions",
+                    "reason",
+                    "truncated"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "scope",
+              "checkedAt",
+              "sources"
+            ]
+          }
+        },
+        "required": [
+          "path",
+          "main",
+          "branch",
+          "oid",
+          "merge",
+          "locked"
+        ]
+      },
+      "WorktreeFile": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "from": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "kind"
+        ]
+      },
+      "ReviewPlan": {
+        "type": "object",
+        "properties": {
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "discovery": {
+            "type": "object",
+            "properties": {
+              "truncated": {
+                "type": "boolean"
+              },
+              "errors": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "reason"
+                  ]
+                }
+              },
+              "skipped": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "truncated",
+              "errors",
+              "skipped"
+            ]
+          },
+          "independentClones": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "remote": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "paths": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "comparisons": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      },
+                      "checkoutType": {
+                        "type": "string"
+                      },
+                      "changedRefs": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "ref": {
+                              "type": "string"
+                            },
+                            "oid": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "ref",
+                            "oid"
+                          ]
+                        }
+                      },
+                      "stash": {
+                        "type": "object",
+                        "properties": {
+                          "count": {
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "count"
+                        ]
+                      },
+                      "hooks": {
+                        "type": "object",
+                        "properties": {
+                          "files": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "status": {
+                            "type": "string"
+                          },
+                          "customPath": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "files",
+                          "status",
+                          "customPath"
+                        ]
+                      },
+                      "worktreeCount": {
+                        "type": "integer"
+                      },
+                      "worktrees": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "path": {
+                              "type": "string"
+                            },
+                            "modified": {
+                              "type": "integer"
+                            },
+                            "untracked": {
+                              "type": "integer"
+                            },
+                            "ignored": {
+                              "type": "integer"
+                            },
+                            "activity": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "path",
+                            "modified",
+                            "untracked",
+                            "ignored",
+                            "activity"
+                          ]
+                        }
+                      },
+                      "config": {
+                        "type": "object",
+                        "properties": {
+                          "status": {
+                            "type": "string"
+                          },
+                          "keys": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "required": [
+                          "status",
+                          "keys"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "path",
+                      "checkoutType",
+                      "changedRefs",
+                      "stash",
+                      "hooks",
+                      "worktreeCount",
+                      "worktrees",
+                      "config"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "remote",
+                "reason",
+                "paths",
+                "comparisons"
+              ]
+            }
+          },
+          "projects": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "defaultBranch": {
+                  "type": "string"
+                },
+                "baseOid": {
+                  "type": "string"
+                },
+                "localDefault": {
+                  "type": "object",
+                  "properties": {
+                    "oid": {
+                      "type": "string"
+                    },
+                    "behind": {
+                      "type": "integer"
+                    },
+                    "ahead": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "oid",
+                    "behind",
+                    "ahead"
+                  ]
+                },
+                "trackingDefault": {
+                  "type": "object",
+                  "properties": {
+                    "oid": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "oid"
+                  ]
+                },
+                "error": {
+                  "type": "string"
+                },
+                "remoteChecks": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RemoteCheck"
+                  }
+                },
+                "pullRequests": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "known",
+                        "unknown",
+                        "not_requested",
+                        "not_applicable"
+                      ]
+                    },
+                    "checks": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "status": {
+                            "type": "string"
+                          },
+                          "remote": {
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "status",
+                          "remote",
+                          "reason"
+                        ]
+                      }
+                    },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "integer"
+                          },
+                          "source": {
+                            "type": "string"
+                          },
+                          "target": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "source",
+                          "target"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "checks",
+                    "items"
+                  ]
+                },
+                "worktrees": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Worktree"
+                  }
+                }
+              },
+              "required": [
+                "path",
+                "status",
+                "defaultBranch",
+                "baseOid",
+                "localDefault",
+                "trackingDefault",
+                "remoteChecks",
+                "pullRequests",
+                "worktrees"
+              ]
+            }
+          },
+          "candidates": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "project": {
+                  "type": "string"
+                },
+                "blockers": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "recommendation": {
+                  "type": "string"
+                },
+                "referenceOid": {
+                  "type": "string"
+                },
+                "baseOid": {
+                  "type": "string"
+                },
+                "local": {
+                  "$ref": "#/components/schemas/Local"
+                },
+                "riskDetails": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "code": {
+                        "type": "string"
+                      },
+                      "count": {
+                        "type": "integer"
+                      },
+                      "status": {
+                        "type": "string",
+                        "enum": [
+                          "contained",
+                          "unmerged",
+                          "unknown"
+                        ]
+                      },
+                      "truncated": {
+                        "type": "boolean"
+                      },
+                      "commits": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "oid": {
+                              "type": "string"
+                            },
+                            "subject": {
+                              "type": "string"
+                            },
+                            "includedInDefault": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "oid",
+                            "subject",
+                            "includedInDefault"
+                          ]
+                        }
+                      }
+                    },
+                    "required": [
+                      "code",
+                      "count",
+                      "status",
+                      "truncated",
+                      "commits"
+                    ]
+                  }
+                },
+                "worktree": {
+                  "type": "string"
+                },
+                "occupiedElsewhere": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "project": {
+                        "type": "string"
+                      },
+                      "path": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "project",
+                      "path"
+                    ]
+                  }
+                },
+                "steps": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string"
+                      },
+                      "remote": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "remote"
+                    ]
+                  }
+                },
+                "risk": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "project",
+                "blockers",
+                "recommendation",
+                "referenceOid",
+                "baseOid",
+                "steps",
+                "risk"
+              ]
+            }
+          }
+        },
+        "required": [
+          "warnings",
+          "discovery",
+          "independentClones",
+          "projects",
+          "candidates"
+        ]
+      },
+      "Repository": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "minutes": {
+            "type": "integer"
+          },
+          "upstream": {
+            "type": "string"
+          },
+          "logoPath": {
+            "type": "string",
+            "nullable": true
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "cleanupEnabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "branch",
+          "minutes"
+        ]
+      },
+      "RepositoryInfo": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string"
+          },
+          "branches": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "defaultBranch": {
+            "type": "string"
+          },
+          "currentBranch": {
+            "type": "string"
+          },
+          "remoteBranches": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "syncUpstreams": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "root",
+          "branches",
+          "defaultBranch",
+          "currentBranch",
+          "remoteBranches",
+          "syncUpstreams"
+        ]
+      },
+      "Settings": {
+        "type": "object",
+        "properties": {
+          "repos": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Repository"
+            }
+          }
+        },
+        "required": [
+          "repos"
+        ]
+      },
+      "History": {
+        "type": "object",
+        "properties": {
+          "repo": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "time": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "repo",
+          "message",
+          "time"
+        ]
+      },
+      "Job": {
+        "type": "object",
+        "properties": {
+          "running": {
+            "type": "boolean"
+          },
+          "busy": {
+            "type": "boolean"
+          },
+          "lastChecked": {
+            "type": "integer"
+          },
+          "failures": {
+            "type": "integer"
+          },
+          "nextRetryAt": {
+            "type": "integer"
+          },
+          "cleanup": {
+            "$ref": "#/components/schemas/CleanupInfo"
+          }
+        }
+      },
+      "GitState": {
+        "type": "object",
+        "properties": {
+          "repos": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Repository"
+            }
+          },
+          "jobs": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Job"
+            }
+          },
+          "history": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/History"
+            }
+          },
+          "tasks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CleanupTask"
+            }
+          },
+          "journalWarning": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "repos",
+          "jobs",
+          "history"
+        ]
+      },
+      "Comparison": {
+        "type": "object",
+        "properties": {
+          "ahead": {
+            "type": "integer"
+          },
+          "behind": {
+            "type": "integer"
+          },
+          "error": {
+            "type": "string"
+          }
+        }
+      },
+      "BranchRef": {
+        "type": "object",
+        "properties": {
+          "ref": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "remote": {
+            "type": "string"
+          },
+          "localComparison": {
+            "$ref": "#/components/schemas/Comparison"
+          },
+          "comparison": {
+            "$ref": "#/components/schemas/Comparison"
+          },
+          "current": {
+            "type": "boolean"
+          },
+          "worktree": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "required": [
+          "ref",
+          "type",
+          "remote",
+          "comparison"
+        ]
+      },
+      "Branch": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "local": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BranchRef"
+              },
+              {
+                "type": "object",
+                "nullable": true,
+                "enum": [
+                  null
+                ]
+              }
+            ]
+          },
+          "remotes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BranchRef"
+            }
+          }
+        },
+        "required": [
+          "name",
+          "remotes"
+        ]
+      },
+      "CleanupView": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "branches": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Branch"
+            }
+          }
+        },
+        "required": [
+          "path",
+          "status",
+          "branches"
+        ]
+      },
+      "Unsupported": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "unsupported"
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "message"
+        ]
+      },
+      "SyncResult": {
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/GitState"
+          },
+          "time": {
+            "type": "string"
+          },
+          "skipped": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "message",
+          "state",
+          "time"
+        ]
+      },
+      "BranchIndex": {
+        "type": "object",
+        "properties": {
+          "branches": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Branch"
+            }
+          },
+          "base": {
+            "type": "string"
+          },
+          "baseExists": {
+            "type": "boolean"
+          },
+          "baseOptions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "branches",
+          "base",
+          "baseExists",
+          "baseOptions"
+        ]
+      },
+      "BranchResult": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/BranchIndex"
+          },
+          "updatedAt": {
+            "type": "integer"
+          },
+          "refreshing": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "data",
+          "updatedAt",
+          "refreshing"
+        ]
+      },
+      "Change": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "staged": {
+            "type": "boolean"
+          },
+          "unstaged": {
+            "type": "boolean"
+          },
+          "untracked": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "status"
+        ]
+      }
+    }
+  }
+}

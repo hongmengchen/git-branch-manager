@@ -1,0 +1,32 @@
+/* Leave native terminal and plugin reset rules alone. Utilities are scoped to the shared kit. */
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" source(none);
+@source "./";
+:root[data-theme="dark"]{color-scheme:dark}
+:root[data-theme="light"]{color-scheme:light}
+@theme inline {
+  --color-background: var(--base);
+  --color-foreground: var(--ink);
+  --color-muted-foreground: var(--muted);
+  --color-primary: var(--solid);
+  --color-primary-foreground: var(--on-solid);
+  --color-secondary: var(--tint);
+  --color-secondary-foreground: var(--accent);
+  --color-destructive: var(--warn);
+  --color-destructive-foreground: var(--base);
+  --color-border: var(--line);
+  --color-ring: var(--accent);
+}
+.hd-control { font-family: inherit; line-height: 1.35; white-space: nowrap }
+.hd-control[data-slot="switch"] {
+  box-sizing: border-box;
+  border: 0;
+  background-color: var(--muted);
+  padding: 0;
+}
+.hd-control[data-slot="switch"][data-state="checked"] { background-color: var(--accent) }
+.hd-control[data-slot="switch"]:not(:disabled):hover { box-shadow: 0 0 0 3px var(--tint) }
+.hd-control:focus-visible { outline:2px solid var(--accent); outline-offset:2px }
+
+.hd-updates { position:sticky; z-index:3; top:5px; display:flex; justify-content:center; height:0; overflow:visible; pointer-events:none }
+.hd-updates > button { pointer-events:auto; box-shadow:0 2px 8px #0002; border:1px solid var(--line) }
